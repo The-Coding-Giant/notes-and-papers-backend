@@ -177,6 +177,7 @@ class File(Base):
     backup_telegram_file_id: Mapped[str | None] = mapped_column(Text)
     backup_telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
     backup_drive_file_id: Mapped[str | None] = mapped_column(Text)
+    needs_covers: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))  # covers are added when served
 
 
 class Paper(Base):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,14 +33,21 @@ def telegram_enabled(s: Settings) -> bool:
 def backup_to_telegram(s: Settings, data: bytes, filename: str, caption: str) -> TelegramBackup:
     if len(data) > TELEGRAM_LIMIT:
         raise ValueError("file is larger than Telegram's 50 MB bot limit")
-    r = httpx.post(
-        f"https://api.telegram.org/bot{s.telegram_bot_token}/sendDocument",
-        data={"chat_id": s.telegram_backup_channel_id, "caption": caption[:900]},
-        files={"document": (filename, data, "application/pdf")},
-        timeout=120,
-    )
-    body = r.json()
-    if not body.get("ok"):
+    # Telegram allows a channel only about 20 messages a minute: when it says "retry after N seconds", wait and try again.
+    for attempt in range(1, 7):
+        r = httpx.post(
+            f"https://api.telegram.org/bot{s.telegram_bot_token}/sendDocument",
+            data={"chat_id": s.telegram_backup_channel_id, "caption": caption[:900]},
+            files={"document": (filename, data, "application/pdf")},
+            timeout=120,
+        )
+        body = r.json()
+        if body.get("ok"):
+            break
+        wait = (body.get("parameters") or {}).get("retry_after")
+        if r.status_code == 429 and wait and attempt < 6:
+            time.sleep(min(int(wait) + 1, 90))
+            continue
         raise RuntimeError(f"Telegram: {body.get('description', r.status_code)}")
     msg = body["result"]
     return TelegramBackup(message_id=int(msg["message_id"]), file_id=msg["document"]["file_id"])

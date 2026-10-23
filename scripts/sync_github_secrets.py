@@ -81,7 +81,7 @@ def main() -> int:
     print(f"empty in .env, skipped ({len(empty)}): {', '.join(empty) or '-'}")
     if args.dry_run:
         return 0
-    token = env.get("GITHUB_SECRETS_TOKEN", "")
+    token = env.get("GITHUB_SECRETS_TOKEN", "") or env.get("GITHUB_TOKEN_DISPATCH", "")
     if not (token and repo):
         print("GITHUB_SECRETS_TOKEN or GITHUB_REPO missing in .env")
         return 1

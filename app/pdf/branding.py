@@ -33,6 +33,7 @@ class BrandResult:
     inline_removed: int = 0
     footers_added: int = 0
     pages_extended: int = 0
+    covers_inside: bool = True  # False: the covers are added when the file is served (see add_covers)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -86,6 +87,16 @@ def _set_metadata(doc: pymupdf.Document, meta: dict) -> None:
             log.warning("could not write PDF metadata")
 
 
+def add_covers(data: bytes, s: Settings) -> bytes:
+    """Put the front and back cover pages around a stored paper (files branded with covers_at_download)."""
+    front, back = _path(s.cover_front_path), _path(s.cover_back_path)
+    with pymupdf.open(stream=data, filetype="pdf") as doc:
+        width = min(max(doc[0].rect.width, 400.0), 900.0)
+        _add_cover(doc, front, width, at=0)
+        _add_cover(doc, back, width, at=doc.page_count)
+        return doc.tobytes(garbage=3, deflate=True)
+
+
 def brand_pdf(original: bytes, s: Settings, *, title: str | None = None, trust_known_geometry: bool = False,
               log: Callable[[str], None] = lambda _: None) -> BrandResult:
     if not s.brand_link_url.strip():
@@ -120,8 +131,10 @@ def brand_pdf(original: bytes, s: Settings, *, title: str | None = None, trust_k
     if wm.pages_extended:
         warnings.append(f"{wm.pages_extended} page(s) got a clean strip at the bottom for the footer")
 
-    _add_cover(doc, front, width, at=0)
-    _add_cover(doc, back, width, at=doc.page_count)
+    covers_inside = not s.covers_at_download
+    if covers_inside:
+        _add_cover(doc, front, width, at=0)
+        _add_cover(doc, back, width, at=doc.page_count)
 
     meta = {k: v for k, v in (doc.metadata or {}).items() if v}
     meta.update(
@@ -150,13 +163,14 @@ def brand_pdf(original: bytes, s: Settings, *, title: str | None = None, trust_k
     if len(data) > s.max_pdf_bytes:
         raise BrandError(f"branded file is {len(data) / 1048576:.1f} MB, limit is {s.max_pdf_mb} MB")
 
-    # Re-open what we are going to store: it must be a valid PDF with the covers in place.
+    # Re-open what we are going to store: it must be a valid PDF with the covers in place (when they are stored in it).
+    expected = pages_before + (2 if covers_inside else 0)
     with pymupdf.open(stream=data, filetype="pdf") as check:
-        if check.page_count != pages_before + 2:
-            raise BrandError(f"page count mismatch after branding ({check.page_count} != {pages_before + 2})")
+        if check.page_count != expected:
+            raise BrandError(f"page count mismatch after branding ({check.page_count} != {expected})")
     return BrandResult(
         data=data, pages_before=pages_before, pages_after=pages_after, watermarks_replaced=wm.replaced,
         pages_text=wm.pages_text, pages_raster=wm.pages_raster, pages_without_watermark=wm.pages_missing,
         footer_pages=wm.footer_pages, inline_removed=wm.inline_removed, footers_added=wm.footers_added, pages_extended=wm.pages_extended,
-        warnings=warnings,
+        covers_inside=covers_inside, warnings=warnings,
     )

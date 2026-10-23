@@ -99,6 +99,7 @@ def _work(row: Row, s: Settings, dry_run: bool, preview_dir: Path) -> tuple[dict
         "watermarks_replaced": res.watermarks_replaced, "pages_text": res.pages_text, "pages_raster": res.pages_raster,
         "pages_without_watermark": res.pages_without_watermark, "footer_pages": res.footer_pages,
         "footers_added": res.footers_added, "inline_removed": res.inline_removed, "pages_extended": res.pages_extended, "warnings": list(res.warnings),
+        "covers_inside": res.covers_inside,
     }
     if dry_run:
         preview_dir.mkdir(parents=True, exist_ok=True)
@@ -143,6 +144,7 @@ async def _save(factory: async_sessionmaker[AsyncSession], row: Row, info: dict,
             f = File(
                 sha256=sha, r2_key=paper_key(sha), size_bytes=info["bytes"], pages=info["pages_after"],
                 thumbnail_key=thumb_key(sha) if thumb else None, text_extracted=bool(text),
+                needs_covers=not info.get("covers_inside", True),
             )
             session.add(f)
             await session.flush()

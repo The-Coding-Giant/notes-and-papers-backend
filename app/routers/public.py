@@ -1,0 +1,706 @@
+"""Public endpoints (docs/projectflow.md section 12). Everything here only exposes *published* content."""
+
+from __future__ import annotations
+
+import math
+import re
+from typing import Literal
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
+from fastapi.responses import RedirectResponse
+from sqlalchemy import case, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.deps import CurrentUser, get_optional_user
+from app.core.errors import ApiError
+from app.core.ratelimit import ip_hash, rate_limit
+from app.db.models import (
+    Course,
+    Download,
+    Event,
+    Exam,
+    File,
+    Note,
+    Paper,
+    PaperListing,
+    PaperStatus,
+    Report,
+    RightsStatus,
+    SearchLog,
+    SlugRedirect,
+    Subject,
+    Term,
+    University,
+)
+from app.db.session import get_session
+from app.schemas import public as S
+from app.services import notify
+from app.services.filesend import file_response
+from app.services.queries import SUMMARY_COLUMNS, published_papers, to_summary
+from app.services.search import SearchFilters, get_search_backend
+
+router = APIRouter()
+PUBLISHED = Paper.status == PaperStatus.published
+SITEMAP_PAGE_SIZE = 40_000
+
+
+# ---------------------------------------------------------------------------------------- hierarchy
+
+def _term_summary_row(row) -> S.TermSummary:
+    m = row._mapping
+    return S.TermSummary(
+        slug=m["slug"], kind=m["kind"].value, number=m["number"],
+        paper_count=m["paper_count"], subject_count=m["subject_count"],
+    )
+
+
+async def _university(session: AsyncSession, slug: str) -> University:
+    uni = (await session.execute(select(University).where(University.slug == slug))).scalar_one_or_none()
+    if uni is None:
+        raise ApiError(404, "University not found")
+    return uni
+
+
+async def _course(session: AsyncSession, university: str, slug: str) -> Course:
+    uni = await _university(session, university)
+    c = (
+        await session.execute(select(Course).where(Course.university_id == uni.id, Course.slug == slug))
+    ).scalar_one_or_none()
+    if c is None:
+        raise ApiError(404, "Course not found")
+    return c
+
+
+async def _term(session: AsyncSession, course: Course, slug: str) -> Term:
+    t = (await session.execute(select(Term).where(Term.course_id == course.id, Term.slug == slug))).scalar_one_or_none()
+    if t is None:
+        raise ApiError(404, "Term not found")
+    return t
+
+
+async def _university_total(session: AsyncSession, university_id) -> int:
+    """Distinct papers: a paper listed under several courses counts once."""
+    return (
+        await session.execute(
+            select(func.count(func.distinct(Paper.id))).select_from(PaperListing)
+            .join(Paper, PaperListing.paper_id == Paper.id).join(Course, PaperListing.course_id == Course.id)
+            .where(Course.university_id == university_id, PUBLISHED)
+        )
+    ).scalar_one()
+
+
+async def _course_total(session: AsyncSession, course_id) -> int:
+    return (
+        await session.execute(
+            select(func.count(func.distinct(Paper.id))).select_from(PaperListing)
+            .join(Paper, PaperListing.paper_id == Paper.id).where(PaperListing.course_id == course_id, PUBLISHED)
+        )
+    ).scalar_one()
+
+
+async def _term_summary(session: AsyncSession, term: Term) -> S.TermSummary:
+    row = (
+        await session.execute(
+            select(
+                func.count(func.distinct(Paper.id)).label("paper_count"),
+                func.count(func.distinct(PaperListing.subject_id)).label("subject_count"),
+            )
+            .select_from(PaperListing)
+            .join(Paper, PaperListing.paper_id == Paper.id)
+            .where(PaperListing.term_id == term.id, PUBLISHED)
+        )
+    ).one()
+    return S.TermSummary(
+        slug=term.slug, kind=term.kind.value, number=term.number,
+        paper_count=row.paper_count, subject_count=row.subject_count,
+    )
+
+
+@router.get("/universities", response_model=list[S.UniversityListItem])
+async def list_universities(session: AsyncSession = Depends(get_session)):
+    counts = dict(
+        (
+            await session.execute(
+                select(Course.university_id, func.count(func.distinct(Paper.id)))
+                .select_from(PaperListing).join(Paper, PaperListing.paper_id == Paper.id)
+                .join(Course, PaperListing.course_id == Course.id).where(PUBLISHED)
+                .group_by(Course.university_id)
+            )
+        ).all()
+    )
+    unis = (await session.execute(select(University).order_by(University.name))).scalars().all()
+    per_course = (
+        await session.execute(
+            select(Course.university_id, Course.slug, Course.name, func.count(func.distinct(Paper.id)).label("n"))
+            .select_from(PaperListing).join(Paper, PaperListing.paper_id == Paper.id)
+            .join(Course, PaperListing.course_id == Course.id).where(PUBLISHED)
+            .group_by(Course.id)
+        )
+    ).all()
+    by_uni: dict = {}
+    for uid, slug, name, n in per_course:
+        by_uni.setdefault(uid, []).append(S.TopCourse(slug=slug, name=name, paper_count=n))
+    out = []
+    for u in unis:
+        courses = sorted(by_uni.get(u.id, []), key=lambda c: -c.paper_count)
+        out.append(S.UniversityListItem(
+            slug=u.slug, name=u.name, website=u.website, description=u.description,
+            paper_count=counts.get(u.id, 0), course_count=len(courses), top_courses=courses[:8],
+        ))
+    return sorted(out, key=lambda u: -u.paper_count)
+
+
+@router.get("/universities/{slug}", response_model=S.UniversityDetail)
+async def get_university(slug: str, session: AsyncSession = Depends(get_session)):
+    uni = await _university(session, slug)
+    counts = dict(
+        (
+            await session.execute(
+                select(PaperListing.course_id, func.count(func.distinct(Paper.id)))
+                .select_from(PaperListing).join(Paper, PaperListing.paper_id == Paper.id)
+                .where(PUBLISHED, PaperListing.course_id.is_not(None))
+                .group_by(PaperListing.course_id)
+            )
+        ).all()
+    )
+    courses = (await session.execute(select(Course).where(Course.university_id == uni.id))).scalars().all()
+    items = [
+        S.CourseSummary(
+            slug=c.slug, name=c.name, level=c.level, scheme=c.scheme.value if c.scheme else None,
+            description=c.description, paper_count=counts.get(c.id, 0),
+        )
+        for c in courses
+    ]
+    items = [c for c in items if c.paper_count > 0]  # courses without papers are not shown
+    items.sort(key=lambda c: (-c.paper_count, c.name))
+    return S.UniversityDetail(
+        slug=uni.slug, name=uni.name, website=uni.website, description=uni.description,
+        paper_count=await _university_total(session, uni.id), courses=items,
+    )
+
+
+@router.get("/courses/{university}/{course}", response_model=S.CourseDetail)
+async def get_course(university: str, course: str, session: AsyncSession = Depends(get_session)):
+    c = await _course(session, university, course)
+    rows = (
+        await session.execute(
+            select(
+                Term.slug, Term.kind, Term.number,
+                func.count(func.distinct(Paper.id)).label("paper_count"),
+                func.count(func.distinct(PaperListing.subject_id)).label("subject_count"),
+            )
+            .select_from(Term)
+            .join(PaperListing, PaperListing.term_id == Term.id)
+            .join(Paper, PaperListing.paper_id == Paper.id)
+            .where(Term.course_id == c.id, PUBLISHED)
+            .group_by(Term.id)
+            .order_by(Term.kind, Term.number)
+        )
+    ).all()
+    years = (
+        await session.execute(select(func.min(Paper.year), func.max(Paper.year)).select_from(PaperListing)
+            .join(Paper, PaperListing.paper_id == Paper.id).where(PaperListing.course_id == c.id, PUBLISHED))
+    ).one()
+    terms = [_term_summary_row(r) for r in rows]
+    uni = await session.get(University, c.university_id)
+    return S.CourseDetail(
+        university_slug=uni.slug, university_name=uni.name,
+        slug=c.slug, name=c.name, level=c.level, scheme=c.scheme.value if c.scheme else None,
+        description=c.description, paper_count=await _course_total(session, c.id),
+        year_min=years[0], year_max=years[1], terms=terms,
+    )
+
+
+async def _subject_rows(session: AsyncSession, term: Term) -> list[S.SubjectSummary]:
+    rows = (
+        await session.execute(
+            select(
+                Subject.slug, Subject.name, Subject.paper_code,
+                func.count(func.distinct(Paper.id)).label("paper_count"),
+                func.min(Paper.year).label("year_min"), func.max(Paper.year).label("year_max"),
+            )
+            .select_from(Subject)
+            .join(PaperListing, PaperListing.subject_id == Subject.id)
+            .join(Paper, PaperListing.paper_id == Paper.id)
+            .where(Subject.term_id == term.id, PUBLISHED)
+            .group_by(Subject.id)
+            .order_by(Subject.name)
+        )
+    ).all()
+    return [S.SubjectSummary(**r._mapping) for r in rows]
+
+
+@router.get("/terms/{university}/{course}/{term}", response_model=S.TermDetail)
+async def get_term(university: str, course: str, term: str, session: AsyncSession = Depends(get_session)):
+    c = await _course(session, university, course)
+    t = await _term(session, c, term)
+    subjects = await _subject_rows(session, t)
+    years = [y for s in subjects for y in (s.year_min, s.year_max) if y]
+    uni = await session.get(University, c.university_id)
+    return S.TermDetail(
+        university=S.NameSlug(slug=uni.slug, name=uni.name),
+        course=S.NameSlug(slug=c.slug, name=c.name),
+        term=await _term_summary(session, t),
+        paper_count=sum(s.paper_count for s in subjects),
+        year_min=min(years) if years else None, year_max=max(years) if years else None,
+        subjects=subjects,
+    )
+
+
+@router.get("/subjects/{university}/{course}/{term}/{subject}", response_model=S.SubjectDetail)
+async def get_subject(
+    university: str, course: str, term: str, subject: str, session: AsyncSession = Depends(get_session)
+):
+    c = await _course(session, university, course)
+    t = await _term(session, c, term)
+    subj = (
+        await session.execute(select(Subject).where(Subject.term_id == t.id, Subject.slug == subject))
+    ).scalar_one_or_none()
+    if subj is None:
+        raise ApiError(404, "Subject not found")
+    rows = (
+        await session.execute(
+            published_papers()
+            .join(PaperListing, PaperListing.paper_id == Paper.id)
+            .where(PaperListing.subject_id == subj.id)
+            .order_by(Paper.year.desc().nulls_last(), Paper.title)
+        )
+    ).all()
+    papers = [to_summary(r) for r in rows]
+    years = [p.year for p in papers if p.year]
+    uni = await session.get(University, c.university_id)
+    return S.SubjectDetail(
+        university=S.NameSlug(slug=uni.slug, name=uni.name),
+        course=S.NameSlug(slug=c.slug, name=c.name),
+        term=await _term_summary(session, t),
+        subject=S.SubjectSummary(
+            slug=subj.slug, name=subj.name, paper_code=subj.paper_code, paper_count=len(papers),
+            year_min=min(years) if years else None, year_max=max(years) if years else None,
+        ),
+        papers=papers,
+    )
+
+
+# ---------------------------------------------------------------------------------------- papers
+
+Sort = Literal["relevance", "latest", "year", "popular"]
+
+
+@router.get("/papers", response_model=S.Paginated[S.PaperSummary])
+async def list_papers(
+    course: str | None = None,
+    exam: str | None = None,
+    term: str | None = None,
+    subject: str | None = None,
+    year: int | None = Query(default=None, ge=1900, le=2100),
+    kind: S.PaperKind | None = None,
+    q: str | None = Query(default=None, max_length=120),
+    sort: Sort = "latest",
+    page: int = Query(default=1, ge=1, le=1000),
+    size: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_session),
+):
+    f = SearchFilters(q=q or "", course=course, exam=exam, term=term, subject=subject, year=year, kind=kind, sort=sort)
+    items, total, _ = await get_search_backend().search(session, f, page, size, with_facets=False)
+    return S.Paginated[S.PaperSummary](items=items, total=total, page=page, size=size)
+
+
+def _excerpt(text: str | None, limit: int = 1200) -> str | None:
+    if not text or not text.strip():
+        return None
+    clean = re.sub(r"[ \t]+", " ", re.sub(r"\n{3,}", "\n\n", text.strip()))
+    if len(clean) <= limit:
+        return clean
+    return clean[:limit].rsplit(" ", 1)[0] + "…"
+
+
+@router.get("/papers/{slug}", response_model=S.PaperDetail)
+async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
+    row = (
+        await session.execute(
+            published_papers(
+                *SUMMARY_COLUMNS,
+                Paper.id, Paper.subject_id, Paper.term_id, Paper.meta_title, Paper.meta_description, Paper.meta_keywords,
+                Paper.content_text, Paper.rights_status, Paper.download_count, Paper.view_count,
+                Paper.published_at, File.pages.label("pages"), File.size_bytes.label("size_bytes"),
+            ).where(Paper.slug == slug)
+        )
+    ).first()
+    if row is None:
+        raise ApiError(404, "Paper not found")
+    m = row._mapping
+    base = to_summary(row)
+
+    if m["subject_id"] is not None:
+        same = Paper.subject_id == m["subject_id"]
+        near = (Paper.term_id == m["term_id"]) & (Paper.subject_id != m["subject_id"])
+    else:  # exam papers: same exam section = other years, same exam = related
+        exam_id = (await session.execute(select(Paper.exam_id, Paper.section).where(Paper.id == m["id"]))).one()
+        same = (Paper.exam_id == exam_id[0]) & (Paper.section == exam_id[1])
+        near = (Paper.exam_id == exam_id[0]) & (Paper.section != exam_id[1])
+    other_years = (
+        await session.execute(
+            published_papers().where(same, Paper.id != m["id"]).order_by(Paper.year.desc().nulls_last()).limit(12)
+        )
+    ).all()
+    related_q = (
+        published_papers()
+        .where(near, Paper.id != m["id"])
+        .order_by(Paper.year.desc().nulls_last(), Paper.published_at.desc().nulls_last())
+        .limit(6)
+    )
+    related = (await session.execute(related_q)).all()
+
+    return S.PaperDetail(
+        **base.model_dump(),
+        meta_title=m["meta_title"], meta_description=m["meta_description"], meta_keywords=m["meta_keywords"] or [],
+        pdf_pages=m["pages"], pdf_size_bytes=m["size_bytes"],
+        content_excerpt=_excerpt(m["content_text"]), rights_status=m["rights_status"].value,
+        pages=m["pages"], download_count=m["download_count"], view_count=m["view_count"],
+        published_at=m["published_at"],
+        related=[to_summary(r) for r in related], other_years=[to_summary(r) for r in other_years],
+    )
+
+
+@router.get("/redirects/{entity}/{slug}", response_model=S.RedirectOut)
+async def get_redirect(entity: Literal["paper"], slug: str, session: AsyncSession = Depends(get_session)):
+    """Renamed slugs: the frontend 301s `old -> new` (docs/projectflow.md section 10)."""
+    row = (
+        await session.execute(select(SlugRedirect).where(SlugRedirect.old_slug == slug, SlugRedirect.entity == entity))
+    ).scalar_one_or_none()
+    if row is None:
+        raise ApiError(404, "No redirect")
+    return S.RedirectOut(new_slug=row.new_slug, entity=entity)
+
+
+@router.get("/papers/{slug}/download", dependencies=[Depends(rate_limit("download", 30, 60))])
+async def download_paper(
+    slug: str,
+    request: Request,
+    inline: bool = False,
+    session: AsyncSession = Depends(get_session),
+    user: CurrentUser | None = Depends(get_optional_user),
+):
+    if user is None and not inline:  # downloads need an account; the site sends visitors to /login?next=...
+        raise ApiError(401, "Sign in to download", headers={"WWW-Authenticate": "Bearer"})
+    paper = (
+        await session.execute(select(Paper).where(Paper.slug == slug, PUBLISHED))
+    ).scalar_one_or_none()
+    if paper is None:
+        raise ApiError(404, "Paper not found")
+
+    # link_only (docs rule 2.1): never serve our copy, send the visitor to the original.
+    if paper.rights_status == RightsStatus.link_only or paper.file_id is None:
+        target = paper.original_pdf_url or paper.source_url
+        response: Response = RedirectResponse(target, status_code=302)
+    else:
+        file = await session.get(File, paper.file_id)
+        response = await file_response(
+            file, filename=f"{paper.slug}.pdf", inline=inline,
+            ttl=300 if inline else get_settings().download_url_ttl_seconds,
+        )
+
+    if not inline:  # in-page preview is a view, not a download
+        session.add(Event(type="download_success", paper_id=paper.id, user_id=user.id if user else None, path=f"/papers/{slug}"))
+        paper.download_count = Paper.download_count + 1
+        session.add(Download(user_id=user.id if user else None, paper_id=paper.id, ip_hash=ip_hash(request)))
+        await session.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# ---------------------------------------------------------------------------------------- catalog & notes
+
+@router.get("/features")
+async def features():
+    """What this deployment can do, so the site can hide features instead of letting them fail."""
+    store = get_settings().store_files
+    return {"uploads": store, "stored_files": store, "link_only_mode": not store}
+
+
+@router.get("/catalog", response_model=list[S.CatalogCourse])
+async def catalog(session: AsyncSession = Depends(get_session)):
+    """Every course with all of its terms (published or not): the options for the upload form."""
+    courses = (await session.execute(select(Course).order_by(Course.name))).scalars().all()
+    terms = (await session.execute(select(Term).order_by(Term.kind, Term.number))).scalars().all()
+    by: dict = {}
+    for t in terms:
+        by.setdefault(t.course_id, []).append(S.CatalogTerm(id=str(t.id), slug=t.slug, kind=t.kind.value, number=t.number))
+    return [S.CatalogCourse(id=str(c.id), slug=c.slug, name=c.name, level=c.level, terms=by.get(c.id, [])) for c in courses]
+
+
+def _note_select():
+    return (
+        select(Note, Subject.name, Term.slug, Course.name, Course.slug)
+        .select_from(Note)
+        .outerjoin(Subject, Note.subject_id == Subject.id)
+        .outerjoin(Term, Subject.term_id == Term.id)
+        .outerjoin(Course, Term.course_id == Course.id)
+        .where(Note.status == PaperStatus.published)
+    )
+
+
+def _note_out(row) -> S.NoteSummary:
+    n, subject, term_slug, course_name, course_slug = row
+    return S.NoteSummary(
+        slug=n.slug, title=n.title, description=n.description, course_name=course_name, course_slug=course_slug,
+        term_slug=term_slug, subject_name=subject, created_at=n.created_at,
+    )
+
+
+@router.get("/notes", response_model=S.Paginated[S.NoteSummary])
+async def list_notes(
+    q: str | None = Query(default=None, max_length=120),
+    page: int = Query(default=1, ge=1, le=500),
+    size: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_session),
+):
+    stmt = _note_select()
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(Note.title.ilike(like), Note.description.ilike(like), Subject.name.ilike(like)))
+    total = (await session.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))).scalar_one()
+    rows = (await session.execute(stmt.order_by(Note.created_at.desc()).limit(size).offset((page - 1) * size))).all()
+    return S.Paginated[S.NoteSummary](items=[_note_out(r) for r in rows], total=total, page=page, size=size)
+
+
+@router.get("/notes/{slug}", response_model=S.NoteSummary)
+async def get_note(slug: str, session: AsyncSession = Depends(get_session)):
+    row = (await session.execute(_note_select().where(Note.slug == slug))).first()
+    if row is None:
+        raise ApiError(404, "Note not found")
+    return _note_out(row)
+
+
+@router.get("/notes/{slug}/download", dependencies=[Depends(rate_limit("download", 30, 60))])
+async def download_note(slug: str, inline: bool = False, session: AsyncSession = Depends(get_session)):
+    note = (await session.execute(select(Note).where(Note.slug == slug, Note.status == PaperStatus.published))).scalar_one_or_none()
+    file = await session.get(File, note.file_id) if note and note.file_id else None
+    if note is None or file is None:
+        raise ApiError(404, "Note not found")
+    return await file_response(file, filename=f"{note.slug}.pdf", inline=inline)
+
+
+@router.post("/contact", response_model=S.ReportOut, status_code=201, dependencies=[Depends(rate_limit("contact", 5, 3600))])
+async def contact(body: S.ContactIn, session: AsyncSession = Depends(get_session)):
+    """General messages land in the same inbox as reports (reason = "contact")."""
+    report = Report(reason="contact", details=f"{body.name}: {body.message}", email=str(body.email))
+    session.add(report)
+    await session.commit()
+    return S.ReportOut(id=str(report.id), status=report.status or "open")
+
+
+# ---------------------------------------------------------------------------------------- search
+
+@router.get("/search", response_model=S.SearchResponse, dependencies=[Depends(rate_limit("search", 60, 60))])
+async def search(
+    background: BackgroundTasks,
+    q: str = Query(default="", max_length=120),
+    course: str | None = None,
+    exam: str | None = None,
+    term: str | None = None,
+    subject: str | None = None,
+    year: int | None = Query(default=None, ge=1900, le=2100),
+    kind: S.PaperKind | None = None,
+    page: int = Query(default=1, ge=1, le=500),
+    size: int = Query(default=20, ge=1, le=50),
+    session: AsyncSession = Depends(get_session),
+    user: CurrentUser | None = Depends(get_optional_user),
+):
+    backend = get_search_backend()
+    f = SearchFilters(q=q, course=course, exam=exam, term=term, subject=subject, year=year, kind=kind, sort="relevance")
+    items, total, facets = await backend.search(session, f, page, size)
+    suggestions = await backend.suggest(session, q) if q.strip() else []
+    if (q.strip() or course or exam or year or kind) and page == 1 and size > 1:
+        # size==1 is the instant-suggestion call from the search box; don't log every keystroke.
+        session.add(
+            SearchLog(
+                query=q.strip()[:200] or None,
+                filters={k: v for k, v in dict(course=course, exam=exam, term=term, subject=subject, year=year, kind=kind).items() if v},
+                results_count=total, user_id=user.id if user else None,
+            )
+        )
+        await session.commit()
+    return S.SearchResponse(items=items, total=total, page=page, size=size, facets=facets, suggestions=suggestions)
+
+
+# ---------------------------------------------------------------------------------------- reports
+
+@router.post(
+    "/reports", response_model=S.ReportOut, status_code=201, dependencies=[Depends(rate_limit("report", 5, 3600))]
+)
+async def create_report(body: S.ReportIn, background: BackgroundTasks, session: AsyncSession = Depends(get_session)):
+    paper_id = None
+    if body.paper_slug:
+        paper_id = (await session.execute(select(Paper.id).where(Paper.slug == body.paper_slug))).scalar_one_or_none()
+    report = Report(paper_id=paper_id, reason=body.reason, details=body.details, email=str(body.email))
+    session.add(report)
+    await session.commit()
+    if body.reason == "takedown":
+        # Immediate alert (docs/projectflow.md section 14).
+        background.add_task(
+            notify.alert, "Takedown request received", f"{body.email}: {body.details[:300]} (paper: {body.paper_slug or 'n/a'})"
+        )
+    return S.ReportOut(id=str(report.id), status=report.status or "open")
+
+
+# ---------------------------------------------------------------------------------------- sitemaps
+
+SitemapType = Literal["papers", "subjects", "courses", "notes", "exams"]
+
+
+def _entries_query(kind: str):
+    """(path expression, lastmod expression, FROM-ready select) per sitemap type."""
+    if kind == "papers":
+        path = case(
+            (Paper.course_id.is_(None) & Paper.exam_id.is_not(None), func.concat("/exams/", Exam.slug, "/", Paper.slug)),
+            else_=func.concat("/papers/", Paper.slug),
+        )
+        return (
+            select(path.label("path"), Paper.updated_at.label("lastmod"))
+            .select_from(Paper).outerjoin(Exam, Paper.exam_id == Exam.id).where(PUBLISHED)
+        )
+    if kind == "subjects":
+        return (
+            select(
+                func.concat("/universities/", University.slug, "/", Course.slug, "/", Term.slug, "/", Subject.slug).label("path"),
+                func.max(Paper.updated_at).label("lastmod"),
+            )
+            .select_from(Paper).join(Subject, Paper.subject_id == Subject.id)
+            .join(Term, Subject.term_id == Term.id).join(Course, Term.course_id == Course.id)
+            .join(University, Course.university_id == University.id)
+            .where(PUBLISHED).group_by(University.slug, Course.slug, Term.slug, Subject.slug)
+        )
+    if kind == "courses":
+        courses = (
+            select(func.concat("/universities/", University.slug, "/", Course.slug).label("path"), func.max(Paper.updated_at).label("lastmod"))
+            .select_from(Paper).join(Course, Paper.course_id == Course.id)
+            .join(University, Course.university_id == University.id).where(PUBLISHED).group_by(University.slug, Course.slug)
+        )
+        terms = (
+            select(
+                func.concat("/universities/", University.slug, "/", Course.slug, "/", Term.slug).label("path"),
+                func.max(Paper.updated_at).label("lastmod"),
+            )
+            .select_from(Paper).join(Term, Paper.term_id == Term.id).join(Course, Term.course_id == Course.id)
+            .join(University, Course.university_id == University.id)
+            .where(PUBLISHED).group_by(University.slug, Course.slug, Term.slug)
+        )
+        return courses.union_all(terms)
+    if kind == "exams":
+        return (
+            select(func.concat("/exams/", Exam.slug).label("path"), func.max(Paper.updated_at).label("lastmod"))
+            .select_from(Paper).join(Exam, Paper.exam_id == Exam.id).where(PUBLISHED).group_by(Exam.slug)
+        )
+    return select(func.concat("/notes/", Note.slug).label("path"), Note.created_at.label("lastmod")).where(
+        Note.status == PaperStatus.published
+    )
+
+
+@router.get("/seo/sitemap/{type}", response_model=S.SitemapPage)
+async def sitemap(type: SitemapType, page: int = Query(default=1, ge=1), session: AsyncSession = Depends(get_session)):
+    sub = _entries_query(type).subquery()
+    total = (await session.execute(select(func.count()).select_from(sub))).scalar_one()
+    rows = (
+        await session.execute(
+            select(sub.c.path, sub.c.lastmod).order_by(sub.c.path).limit(SITEMAP_PAGE_SIZE).offset((page - 1) * SITEMAP_PAGE_SIZE)
+        )
+    ).all()
+    return S.SitemapPage(
+        items=[S.SitemapEntry(path=r.path, lastmod=r.lastmod) for r in rows],
+        total_pages=max(1, math.ceil(total / SITEMAP_PAGE_SIZE)),
+    )
+
+
+# ---------------------------------------------------------------------------------------- exams & boards
+
+def _exam_summary(row) -> S.ExamSummary:
+    m = row._mapping
+    return S.ExamSummary(
+        slug=m["slug"], name=m["name"], kind=m["kind"], source_url=m["source_url"], paper_count=m["paper_count"],
+        year_min=m["year_min"], year_max=m["year_max"],
+    )
+
+
+def _exam_stats():
+    return (
+        select(
+            Exam.slug, Exam.name, Exam.kind, Exam.source_url,
+            func.count(func.distinct(Paper.id)).label("paper_count"),
+            func.min(Paper.year).label("year_min"), func.max(Paper.year).label("year_max"),
+        )
+        .select_from(Exam)
+        .outerjoin(PaperListing, PaperListing.exam_id == Exam.id)
+        .outerjoin(Paper, (Paper.id == PaperListing.paper_id) & PUBLISHED)
+        .group_by(Exam.id)
+    )
+
+
+@router.get("/exams", response_model=list[S.ExamSummary])
+async def list_exams(kind: Literal["exam", "board", "university_site"] | None = None, session: AsyncSession = Depends(get_session)):
+    stmt = _exam_stats()
+    if kind:
+        stmt = stmt.where(Exam.kind == kind)
+    rows = (await session.execute(stmt.order_by(func.count(func.distinct(Paper.id)).desc(), Exam.name))).all()
+    return [_exam_summary(r) for r in rows]
+
+
+@router.get("/exams/{slug}", response_model=S.ExamDetail)
+async def get_exam(slug: str, session: AsyncSession = Depends(get_session)):
+    row = (await session.execute(_exam_stats().where(Exam.slug == slug))).first()
+    if row is None:
+        raise ApiError(404, "Exam not found")
+    papers = (
+        await session.execute(
+            published_papers()
+            .join(PaperListing, PaperListing.paper_id == Paper.id)
+            .where(PaperListing.exam_id == (select(Exam.id).where(Exam.slug == slug)).scalar_subquery())
+            .add_columns(PaperListing.section.label("listing_section"), PaperListing.position)
+            .order_by(PaperListing.section, PaperListing.position)
+        )
+    ).all()
+    sections: dict[str, list[S.PaperSummary]] = {}
+    for r in papers:
+        sections.setdefault(r._mapping["listing_section"] or "Papers", []).append(to_summary(r))
+    return S.ExamDetail(
+        **_exam_summary(row).model_dump(),
+        sections=[S.ExamSection(name=n, paper_count=len(p), papers=p) for n, p in sections.items()],
+    )
+
+
+@router.get("/stats")
+async def stats(session: AsyncSession = Depends(get_session)):
+    """Site-wide totals for the home page. Distinct papers, so cross-listed papers count once."""
+
+    async def one(sql_where):
+        return (await session.execute(select(func.count(func.distinct(Paper.id))).select_from(Paper).where(PUBLISHED, *sql_where))).scalar_one()
+
+    university = (
+        await session.execute(
+            select(func.count(func.distinct(Paper.id))).select_from(PaperListing)
+            .join(Paper, PaperListing.paper_id == Paper.id).where(PUBLISHED, PaperListing.course_id.is_not(None))
+        )
+    ).scalar_one()
+
+    async def exam_kind(kind: str) -> int:
+        return (
+            await session.execute(
+                select(func.count(func.distinct(Paper.id))).select_from(PaperListing)
+                .join(Paper, PaperListing.paper_id == Paper.id).join(Exam, PaperListing.exam_id == Exam.id)
+                .where(PUBLISHED, Exam.kind == kind)
+            )
+        ).scalar_one()
+
+    courses = (await session.execute(select(func.count(func.distinct(PaperListing.course_id))).where(PaperListing.course_id.is_not(None)))).scalar_one()
+    exams = (await session.execute(
+        select(func.count(func.distinct(PaperListing.exam_id))).select_from(PaperListing).join(Exam, PaperListing.exam_id == Exam.id).where(Exam.kind != "university_site")
+    )).scalar_one()
+    return {
+        "papers_total": await one([]),
+        "university_papers": university,
+        "exam_papers": await exam_kind("exam"),
+        "board_papers": await exam_kind("board"),
+        "courses": courses,
+        "exams": exams,
+    }

@@ -1,0 +1,66 @@
+name: Daily sync
+
+# Every night: look at uoronline.com, rtuonline.com and pyqonline.com, add new papers, brand + store a batch of new PDFs in Backblaze B2 (and back them up to Telegram),
+# write SEO metadata, refresh the website, ping search engines. Same code as `python -m app.cli sync`.
+# Secrets use the same names as the API's environment variables. DATABASE_URL must be Supabase's Session pooler string (port 5432): GitHub runners have no IPv6, so the "Direct" string cannot connect.
+on:
+  schedule:
+    - cron: "0 21 * * *"   # 21:00 UTC = 02:30 IST. Scheduled runs can start 5-30 min late: never depend on exact timing.
+  workflow_dispatch:
+    inputs:
+      site:
+        description: "uoronline, rtuonline, pyqonline or all"
+        default: "all"
+      brand_limit:
+        description: "How many new PDFs to brand in this run (0 = none)"
+        default: "500"
+
+concurrency:
+  group: daily-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      ENVIRONMENT: production
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      JWT_SECRET: ${{ secrets.JWT_SECRET }}
+      NEXT_PUBLIC_SITE_URL: ${{ secrets.NEXT_PUBLIC_SITE_URL }}
+      REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}
+      INDEXNOW_KEY: ${{ secrets.INDEXNOW_KEY }}
+      STORE_FILES: "true"
+      BACKBLAZE_KEY_ID: ${{ secrets.BACKBLAZE_KEY_ID }}
+      BACKBLAZE_APPLICATION_KEY: ${{ secrets.BACKBLAZE_APPLICATION_KEY }}
+      BACKBLAZE_BUCKET: ${{ secrets.BACKBLAZE_BUCKET }}
+      BACKBLAZE_ENDPOINT: ${{ secrets.BACKBLAZE_ENDPOINT }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      TELEGRAM_BACKUP_CHANNEL_ID: ${{ secrets.TELEGRAM_BACKUP_CHANNEL_ID }}
+      GOOGLE_DRIVE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS_JSON }}
+      GOOGLE_DRIVE_FOLDER_ID: ${{ secrets.GOOGLE_DRIVE_FOLDER_ID }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+      BRAND_LINK_URL: ${{ secrets.BRAND_LINK_URL }}
+      BRAND_WORKERS: "6"
+      GOOGLE_SC_CREDENTIALS_JSON: ${{ secrets.GOOGLE_SC_CREDENTIALS_JSON }}
+      GOOGLE_SC_SITE_URL: ${{ secrets.GOOGLE_SC_SITE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: constraints.txt }
+      - run: pip install -c constraints.txt .
+      - name: Apply migrations
+        run: alembic upgrade head
+      - name: Sync
+        run: python -m app.cli sync "${{ github.event.inputs.site || 'all' }}" --brand-limit "${{ github.event.inputs.brand_limit || '500' }}"
+      - name: SEO sync (page issues and Search Console numbers)
+        if: always()
+        run: python -m app.cli seo-sync
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports
+          path: data/reports/
+          if-no-files-found: ignore

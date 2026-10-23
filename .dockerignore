@@ -1,0 +1,10 @@
+.venv/
+data/
+.storage/
+__pycache__/
+*.pyc
+.git/
+.env
+.env.*
+.ruff_cache/
+docs/

@@ -1,0 +1,76 @@
+name: Legacy source crawl (manual)
+# The nightly job for uoronline / rtuonline / pyqonline is daily-sync.yml. This one only runs the older generic-source pipeline
+# (for example the official uniraj.ac.in adapter) when started by hand or from the admin "Run now" button.
+on:
+  workflow_dispatch:
+    inputs:
+      source_id: { description: "Run only this source id (empty = every due source)", required: false, default: "" }
+      run_id:    { description: "crawl_runs row queued by the admin 'Run now' button", required: false, default: "" }
+      force:     { description: "Reprocess unchanged papers too", required: false, default: "false" }
+
+# Two crawls of the same source never overlap.
+concurrency:
+  group: crawl-${{ inputs.source_id || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      # The pipeline talks to the database and Backblaze directly, so it works even while the Render API is asleep.
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}           # DIRECT (non-pooled) connection string
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      BACKBLAZE_KEY_ID: ${{ secrets.BACKBLAZE_KEY_ID }}
+      BACKBLAZE_APPLICATION_KEY: ${{ secrets.BACKBLAZE_APPLICATION_KEY }}
+      BACKBLAZE_BUCKET: ${{ secrets.BACKBLAZE_BUCKET }}
+      BACKBLAZE_ENDPOINT: ${{ secrets.BACKBLAZE_ENDPOINT }}
+      NEXT_PUBLIC_SITE_URL: ${{ secrets.NEXT_PUBLIC_SITE_URL }}
+      REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}
+      INDEXNOW_KEY: ${{ secrets.INDEXNOW_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+      GOOGLE_SC_CREDENTIALS_JSON: ${{ secrets.GOOGLE_SC_CREDENTIALS_JSON }}
+      GOOGLE_SC_SITE_URL: ${{ secrets.GOOGLE_SC_SITE_URL }}
+      USER_AGENT: ${{ secrets.USER_AGENT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: constraints.txt }
+      - name: Install Tesseract and poppler (OCR + thumbnails)
+        uses: awalsh128/cache-apt-pkgs-action@v1
+        with:
+          packages: tesseract-ocr tesseract-ocr-eng tesseract-ocr-hin poppler-utils
+          version: "1"
+      - run: pip install -c constraints.txt .
+
+      - name: Apply migrations
+        run: alembic upgrade head
+
+      - name: Run pipeline
+        env:
+          IN_SOURCE: ${{ inputs.source_id }}
+          IN_RUN: ${{ inputs.run_id }}
+          IN_FORCE: ${{ inputs.force }}
+        run: |
+          mkdir -p logs
+          ARGS="--due"
+          if [ -n "$IN_SOURCE" ]; then ARGS="--source $IN_SOURCE"; fi
+          if [ -n "$IN_RUN" ]; then ARGS="$ARGS --run-id $IN_RUN"; fi
+          if [ "$IN_FORCE" = "true" ]; then ARGS="$ARGS --force"; fi
+          python -m app.cli run $ARGS 2>&1 | tee logs/run.log
+          exit ${PIPESTATUS[0]}      # non-zero on failure so GitHub emails the owner
+
+      - name: SEO sync (Search Console + page issues)
+        if: ${{ always() }}
+        run: python -m app.cli seo-sync 2>&1 | tee -a logs/run.log
+
+      - name: Daily digest
+        if: ${{ always() }}
+        run: python -m app.cli digest 2>&1 | tee -a logs/run.log
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with: { name: run-log, path: logs/, retention-days: 14 }

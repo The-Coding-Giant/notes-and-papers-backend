@@ -1,0 +1,43 @@
+[project]
+name = "notes-and-papers-backend"
+version = "0.1.0"
+description = "FastAPI backend and automation pipeline for the Rajasthan University PYQ platform"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "sqlalchemy[asyncio]>=2.0.36",
+  "asyncpg>=0.30",
+  "alembic>=1.14",
+  "pydantic[email]>=2.9",
+  "pydantic-settings>=2.6",
+  "pyjwt[crypto]>=2.9",
+  "httpx>=0.27",
+  "requests>=2.31",
+  "boto3>=1.35",
+  "pypdf>=5.0",
+  "pdfplumber>=0.11",
+  "pdf2image>=1.17",
+  "pytesseract>=0.3.13",
+  "Pillow>=10.4",
+  "croniter>=3.0",
+  "google-auth>=2.35",
+  "pymupdf>=1.24",
+  "numpy>=1.26",
+  "opencv-python-headless>=4.9",
+  "rapidocr-onnxruntime>=1.2.3,<1.3",
+]
+
+[project.optional-dependencies]
+dev = ["ruff>=0.7"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008", "E501", "UP042", "UP046"]   # B008: FastAPI Depends() in defaults is the idiom; E501: long SQL and literals read better unwrapped
+
+[tool.setuptools.packages.find]
+include = ["app*"]

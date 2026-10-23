@@ -1,0 +1,56 @@
+# Render blueprint for the API. Secrets are marked sync:false: set them in the Render dashboard, never in this file.
+# Plan: "free" sleeps after ~15 min idle and has 512 MB RAM. For real traffic use "starter" (always on). PDF branding of
+# many papers is memory-hungry: keep BRAND_WORKERS low here, or run `python -m app.cli brand` from your own PC.
+services:
+  - type: web
+    name: notes-and-papers-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - { key: ENVIRONMENT, value: production }
+      - { key: TRUST_PROXY, value: "true" }
+      - { key: RATE_LIMITS_ENABLED, value: "true" }
+      - { key: DEV_AUTH, value: "false" }
+      - { key: STORE_FILES, value: "true" }
+      # --- website ---
+      - { key: NEXT_PUBLIC_SITE_URL, value: "https://notesandpapers.dpdns.org" }  # the website (CORS, sitemaps)
+      - { key: REVALIDATE_SECRET, sync: false }             # same value as the website's REVALIDATE_SECRET
+      - { key: INDEXNOW_KEY, sync: false }
+      - { key: INTERNAL_API_TOKEN, sync: false }
+      # --- database and login ---
+      - { key: DATABASE_URL, sync: false }                  # Supabase Session pooler string (port 5432), used for migrations
+      - { key: SUPABASE_DB_POOLER_URL, sync: false }        # Supabase Transaction pooler (port 6543), used by the API only
+      - { key: JWT_SECRET, sync: false }                    # 32+ random characters
+      # --- files ---
+      - { key: BACKBLAZE_KEY_ID, sync: false }
+      - { key: BACKBLAZE_APPLICATION_KEY, sync: false }
+      - { key: BACKBLAZE_BUCKET, value: my-pdf-vault }
+      - { key: BACKBLAZE_ENDPOINT, value: "https://s3.eu-central-003.backblazeb2.com" }
+      - { key: STORAGE_PUBLIC_BASE, sync: false }
+      - { key: DOWNLOAD_URL_TTL_SECONDS, value: "60" }
+      # --- PDF branding ---
+      - { key: BRAND_LINK_URL, value: "https://unione.onrender.com/notesandpapers" }  # written into every PDF
+      - { key: BRAND_FOOTER_TEXT, value: "Download more Notes & Papers" }
+      - { key: BRAND_TEXT, value: "Notes & Papers" }
+      - { key: BRAND_FIND_TEXT, value: "uoronline.com,rtuonline.com,pyqonline.com" }
+      - { key: COVER_FRONT_PATH, value: public/Notes_and_Papers_Front.pdf }
+      - { key: COVER_BACK_PATH, value: public/Notes_and_Papers_Back.pdf }
+      - { key: MAX_PDF_MB, value: "20" }
+      - { key: SOURCE_HOST_ALLOWLIST, value: "uoronline.com,rtuonline.com,pyqonline.com" }
+      - { key: BRAND_WORKERS, value: "2" }
+      # --- backups ---
+      - { key: TELEGRAM_BOT_TOKEN, sync: false }
+      - { key: TELEGRAM_BACKUP_CHANNEL_ID, sync: false }
+      - { key: TELEGRAM_CHAT_ID, sync: false }              # alerts
+      - { key: GOOGLE_DRIVE_CREDENTIALS_JSON, sync: false } # optional
+      - { key: GOOGLE_DRIVE_FOLDER_ID, sync: false }        # optional
+      # --- optional ---
+      - { key: RESEND_API_KEY, sync: false }
+      - { key: ALERT_EMAIL_TO, sync: false }
+      - { key: GITHUB_REPO, value: The-Coding-Giant/notes-and-papers-backend }
+      - { key: GITHUB_WORKFLOW_FILE, value: daily-crawl.yml }
+      - { key: GITHUB_TOKEN_DISPATCH, sync: false }
+      - { key: USER_AGENT, value: "NotesAndPapersBot/1.0 (+https://notesandpapers.dpdns.org/contact)" }

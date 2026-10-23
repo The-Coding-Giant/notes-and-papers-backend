@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+.storage/
+*.log
+legacy/output/
+
+# scraped data and the raw page cache are regenerated on demand
+data/raw/
+data/scraped/
+data/reports/
+data/branded-preview/
+.storage/
+build/
+*.egg-info/
+dist/

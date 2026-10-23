@@ -203,10 +203,13 @@ async def select_rows(session: AsyncSession, o: BrandOptions) -> list[Row]:
         select(Paper.id, Paper.slug, Paper.title, Paper.original_pdf_url, Source.adapter)
         .join(Source, Source.id == Paper.source_id)
         .where(Paper.status == PaperStatus.published, Paper.original_pdf_url.is_not(None))
-        .order_by(Paper.published_at.nulls_last(), Paper.id)
+        # Papers people already open or try to download come first, so the most wanted ones are stored soonest.
+        .order_by(Paper.download_count.desc(), Paper.view_count.desc(), Paper.published_at.nulls_last(), Paper.id)
     )
     if not o.force:
         stmt = stmt.where(Paper.branded_at.is_(None))
+    if not o.slug:  # a source file that returned 404 is not retried every night (it is flagged for review instead)
+        stmt = stmt.where(Paper.missing_from_source.is_(False))
     if o.site:
         stmt = stmt.where(Source.adapter == o.site)
     if o.slug:

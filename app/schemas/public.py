@@ -52,6 +52,7 @@ class PaperDetail(PaperSummary):
     meta_keywords: list[str] = []
     pdf_pages: int | None = None
     pdf_size_bytes: int | None = None
+    file_available: bool = False  # our own copy is stored: the PDF can be previewed and downloaded
     content_excerpt: str | None
     rights_status: RightsStatusT
     pages: int | None

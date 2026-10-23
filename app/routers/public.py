@@ -6,8 +6,7 @@ import math
 import re
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +25,6 @@ from app.db.models import (
     PaperListing,
     PaperStatus,
     Report,
-    RightsStatus,
     SearchLog,
     SlugRedirect,
     Subject,
@@ -355,7 +353,7 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
     return S.PaperDetail(
         **base.model_dump(),
         meta_title=m["meta_title"], meta_description=m["meta_description"], meta_keywords=m["meta_keywords"] or [],
-        pdf_pages=m["pages"], pdf_size_bytes=m["size_bytes"],
+        pdf_pages=m["pages"], pdf_size_bytes=m["size_bytes"], file_available=m["size_bytes"] is not None,
         content_excerpt=_excerpt(m["content_text"]), rights_status=m["rights_status"].value,
         pages=m["pages"], download_count=m["download_count"], view_count=m["view_count"],
         published_at=m["published_at"],
@@ -390,16 +388,15 @@ async def download_paper(
     if paper is None:
         raise ApiError(404, "Paper not found")
 
-    # link_only (docs rule 2.1): never serve our copy, send the visitor to the original.
-    if paper.rights_status == RightsStatus.link_only or paper.file_id is None:
-        target = paper.original_pdf_url or paper.source_url
-        response: Response = RedirectResponse(target, status_code=302)
-    else:
-        file = await session.get(File, paper.file_id)
-        response = await file_response(
-            file, filename=f"{paper.slug}.pdf", inline=inline,
-            ttl=300 if inline else get_settings().download_url_ttl_seconds,
-        )
+    # Only our own stored copy is ever served: the source site's address is never handed to a visitor. A paper whose
+    # file has not been branded and stored yet is filled in by the nightly sync.
+    if paper.file_id is None:
+        raise ApiError(404, "This PDF is being prepared. Please check back soon.")
+    file = await session.get(File, paper.file_id)
+    response = await file_response(
+        file, filename=f"{paper.slug}.pdf", inline=inline,
+        ttl=300 if inline else get_settings().download_url_ttl_seconds,
+    )
 
     if not inline:  # in-page preview is a view, not a download
         session.add(Event(type="download_success", paper_id=paper.id, user_id=user.id if user else None, path=f"/papers/{slug}"))

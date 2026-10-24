@@ -12,7 +12,8 @@ from decimal import Decimal
 from typing import Any, Literal
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, UploadFile
+from fastapi import File as FormFile
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,7 +48,7 @@ from app.db.models import (
 from app.db.session import get_session
 from app.schemas import admin as A
 from app.schemas.public import Paginated
-from app.services import github
+from app.services import covers, github
 from app.services.filesend import file_response
 from app.services.revalidate import Impact, publish_impact
 from app.services.storage import asigned_url
@@ -929,3 +930,81 @@ async def audit_log(
     rows = (await session.execute(q.order_by(AuditLog.id.desc()).limit(lim).offset(off))).scalars().all()
     items = [A.AuditOut(id=a.id, actor_id=a.actor_id, action=a.action, entity=a.entity, entity_id=a.entity_id, diff=a.diff, created_at=a.created_at) for a in rows]
     return Paginated[A.AuditOut](items=items, total=total, page=page, size=size)
+
+
+# ---------------------------------------------------------------------------------------- cover pages (admin)
+
+CoverWhich = Literal["front", "back"]
+
+
+def _default_cover_path(which: str) -> Any:
+    from pathlib import Path
+
+    from app.core.config import ROOT
+
+    p = Path(get_settings().cover_front_path if which == "front" else get_settings().cover_back_path)
+    return p if p.is_absolute() else ROOT / p
+
+
+@router.get("/covers", dependencies=admin_only)
+async def covers_status(session: AsyncSession = Depends(get_session)):
+    """Which front and back cover pages are in use, and how many stored papers they apply to."""
+    spec = await covers.spec()
+    out: dict[str, Any] = {}
+    for which in ("front", "back"):
+        meta = spec.get(which) if isinstance(spec.get(which), dict) else None
+        default = _default_cover_path(which)
+        out[which] = {
+            "source": "custom" if meta else "default",
+            "filename": meta.get("filename") if meta else default.name,
+            "size": meta.get("size") if meta else (default.stat().st_size if default.exists() else None),
+            "uploaded_at": meta.get("uploaded_at") if meta else None,
+            "sha256": meta.get("sha256") if meta else None,
+        }
+    counts = (await session.execute(select(func.count().filter(File.needs_covers), func.count().filter(~File.needs_covers)).select_from(File))).one()
+    out["applies_to"] = counts[0]  # stored papers whose covers are added when they are served
+    out["fixed_in_file"] = counts[1]  # older papers that carry their covers inside the file
+    return out
+
+
+@router.post("/covers/{which}", dependencies=admin_only)
+async def covers_upload(
+    which: CoverWhich,
+    file: UploadFile = FormFile(...),
+    session: AsyncSession = Depends(get_session),
+    actor: CurrentUser = Depends(require_admin),
+):
+    data = await file.read(covers.MAX_BYTES + 1)
+    try:
+        meta = await covers.save(which, data, file.filename or f"{which}.pdf", actor.email)
+    except ValueError as e:
+        raise ApiError(422, str(e)) from None
+    await audit(session, actor, "covers.update", "covers", which, {"filename": meta["filename"], "size": meta["size"], "sha256": meta["sha256"]})
+    await session.commit()
+    return {"ok": True, "which": which, **{k: meta[k] for k in ("filename", "size", "uploaded_at", "sha256", "pages")}}
+
+
+@router.delete("/covers/{which}", dependencies=admin_only)
+async def covers_reset(which: CoverWhich, session: AsyncSession = Depends(get_session), actor: CurrentUser = Depends(require_admin)):
+    had = await covers.reset(which)
+    await audit(session, actor, "covers.reset", "covers", which, {"was_custom": had})
+    await session.commit()
+    return {"ok": True, "which": which, "was_custom": had}
+
+
+@router.get("/covers/{which}/preview", dependencies=admin_only)
+async def covers_preview(which: CoverWhich):
+    """PNG of the cover in use (the uploaded one, or the shipped default)."""
+    import pymupdf
+
+    chosen = await covers.current_covers()
+    pdf = chosen.front if which == "front" else chosen.back
+    try:
+        doc = pymupdf.open(stream=pdf, filetype="pdf") if pdf else pymupdf.open(_default_cover_path(which))
+        with doc:
+            page = doc[0]
+            zoom = 640 / page.rect.width
+            png = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False).tobytes("png")
+    except Exception:  # noqa: BLE001
+        raise ApiError(404, "Cover not available") from None
+    return Response(content=png, media_type="image/png", headers={"Cache-Control": "no-store"})

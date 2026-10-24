@@ -20,7 +20,7 @@ from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.db.models import File
 from app.pdf.branding import add_covers
-from app.services import backups, notify
+from app.services import backups, covers, notify
 from app.services.storage import LocalStorage, aget, ahead, aput, asigned_url, get_storage
 
 log = logging.getLogger(__name__)
@@ -34,7 +34,8 @@ def _disposition(filename: str | None, inline: bool) -> str:
 async def _respond(file: File, data: bytes, filename: str | None, inline: bool) -> Response:
     if file.needs_covers:
         try:
-            data = await asyncio.to_thread(add_covers, data, get_settings())
+            chosen = await covers.current_covers()  # the admin's covers, or the shipped defaults
+            data = await asyncio.to_thread(add_covers, data, get_settings(), chosen.front, chosen.back)
         except Exception:  # noqa: BLE001
             log.exception("could not add the cover pages to %s", file.r2_key)
             raise ApiError(503, "File temporarily unavailable") from None

@@ -63,9 +63,31 @@ def _cover_image(path: str, mtime: float) -> tuple[bytes, float, float, tuple[tu
         return jpeg, page.rect.width, page.rect.height, links
 
 
-def _add_cover(out: pymupdf.Document, cover_path: Path, width: float, *, at: int) -> None:
+def _render(cover: pymupdf.Document) -> tuple[bytes, float, float, tuple]:
+    page = cover[0]
+    zoom = COVER_PX / page.rect.width
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+    links = tuple(
+        (str(link["uri"]), tuple(link["from"]))
+        for link in page.get_links()
+        if link.get("kind") == pymupdf.LINK_URI and link.get("uri")
+    )
+    return pix.tobytes("jpg", jpg_quality=COVER_QUALITY), page.rect.width, page.rect.height, links
+
+
+@lru_cache(maxsize=8)
+def cover_image_from_bytes(pdf: bytes) -> tuple[bytes, float, float, tuple]:
+    """Same as _cover_image, for a cover PDF an admin uploaded (kept in storage). Cached per uploaded file."""
+    with pymupdf.open(stream=pdf, filetype="pdf") as cover:
+        return _render(cover)
+
+
+def _add_cover(out: pymupdf.Document, cover: Path | bytes, width: float, *, at: int) -> None:
     """Insert a cover page scaled to `width`, keeping its proportions and its clickable links."""
-    jpeg, cw, ch, links = _cover_image(str(cover_path), cover_path.stat().st_mtime)
+    if isinstance(cover, bytes):
+        jpeg, cw, ch, links = cover_image_from_bytes(cover)
+    else:
+        jpeg, cw, ch, links = _cover_image(str(cover), cover.stat().st_mtime)
     sx = width / cw
     page = out.new_page(pno=at, width=width, height=ch * sx)
     page.insert_image(page.rect, stream=jpeg)
@@ -87,9 +109,10 @@ def _set_metadata(doc: pymupdf.Document, meta: dict) -> None:
             log.warning("could not write PDF metadata")
 
 
-def add_covers(data: bytes, s: Settings) -> bytes:
-    """Put the front and back cover pages around a stored paper (files branded with covers_at_download)."""
-    front, back = _path(s.cover_front_path), _path(s.cover_back_path)
+def add_covers(data: bytes, s: Settings, front_pdf: bytes | None = None, back_pdf: bytes | None = None) -> bytes:
+    """Put the front and back cover pages around a stored paper (files branded with covers_at_download).
+    `front_pdf` / `back_pdf` are covers an admin uploaded; without them the shipped files are used."""
+    front, back = front_pdf or _path(s.cover_front_path), back_pdf or _path(s.cover_back_path)
     with pymupdf.open(stream=data, filetype="pdf") as doc:
         width = min(max(doc[0].rect.width, 400.0), 900.0)
         _add_cover(doc, front, width, at=0)

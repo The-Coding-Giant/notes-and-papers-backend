@@ -96,6 +96,14 @@ answers, the missing object is also put back, so the next visitor gets the norma
 ("A file was served from the Telegram backup"). A paper with no Telegram copy returns 503 in that situation, so keep
 `TELEGRAM_BOT_TOKEN` and `TELEGRAM_BACKUP_CHANNEL_ID` set and let the daily sync back up new papers.
 
+## Changing the front and back cover pages
+
+Admin -> **Cover pages**: upload a PDF to replace the front or back cover (only its first page is used; portrait, up to 6 MB),
+or press **Use the default** to go back to the two PDFs in `public/`. The custom file is kept in Backblaze under `covers/`
+and the choice in the `settings` table, so it survives redeploys. Because covers are added when a paper is opened or
+downloaded, the change shows on every stored paper within a minute. Older papers that carry their covers inside the file
+(about the first few dozen, branded before this feature) keep them until re-branded with `brand --force`.
+
 ## No PDFs on the server or on your PC
 
 PDFs live only in Backblaze B2. Branding downloads a source file into memory, brands it, uploads it to B2 and forgets it;

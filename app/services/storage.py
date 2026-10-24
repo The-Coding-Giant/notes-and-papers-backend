@@ -194,6 +194,10 @@ async def aget(key: str) -> bytes:
     return await asyncio.to_thread(get_storage().get, key)
 
 
+async def adelete(key: str) -> None:
+    await asyncio.to_thread(get_storage().delete, key)
+
+
 async def ahead(key: str) -> int | None:
     return await asyncio.to_thread(get_storage().head, key)
 

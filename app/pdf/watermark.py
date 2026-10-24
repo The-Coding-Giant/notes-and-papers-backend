@@ -39,6 +39,7 @@ class WatermarkResult:
     pages_raster: int = 0
     pages_missing: int = 0  # pages where no source watermark was found (the footer is still added)
     footers_added: int = 0  # footer added at the bottom of a page that had no source watermark
+    body_removed: int = 0  # web-address lines found anywhere on a scanned page and removed
     promo_removed: int = 0  # whatsapp / paytm advertisement blocks removed
     tone_removed: int = 0  # slanted flat-tone marks cleared from a low-bit scan
     inline_removed: int = 0  # copies of a known watermark removed from inside the page body
@@ -202,6 +203,65 @@ def _find_promo_blocks(page: pymupdf.Page, dpi: int = 110) -> list[pymupdf.Rect]
     return out
 
 
+def _split_at_gaps(page: pymupdf.Page, rect: pymupdf.Rect, vertical: bool, k: float) -> list[pymupdf.Rect]:
+    """Cut a detected line of text into the pieces that are separated by a wide gap.
+
+    The detector often boxes a whole line, such as "the axial thrust.   http://www.rtuonline.com". A web address has no wide
+    gap inside it, so each piece is judged on its own and only the address is ever removed, never the sentence beside it."""
+    pm = page.get_pixmap(dpi=200, clip=rect, colorspace=pymupdf.csGRAY)
+    ink = np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width) < 160
+    px = pm.width / rect.width
+    along = ink.any(axis=1) if vertical else ink.any(axis=0)  # columns of ink along the text direction
+    if not along.any():
+        return []
+    pieces = []
+    for a, b in _runs(along, max(2, int(6.5 * k * px))):
+        if vertical:
+            pieces.append(pymupdf.Rect(rect.x0, rect.y0 + a / px, rect.x1, rect.y0 + (b + 1) / px))
+        else:
+            pieces.append(pymupdf.Rect(rect.x0 + a / px, rect.y0, rect.x0 + (b + 1) / px, rect.y1))
+    return pieces
+
+
+def _find_body_url_marks(page: pymupdf.Page, dpi: int = 110) -> list[pymupdf.Rect]:
+    """Web-address text anywhere on a scanned page, whichever site it names and however it is rotated.
+
+    The text detector finds every line of text on the page. The lines that could be a watermark are read: thin vertical
+    lines (the usual sideways mark) and short horizontal lines (an address is 60 to 260 pt long). A line is returned only
+    when what it says looks like a website address, so ordinary text is never touched."""
+    engine = _get_ocr()
+    if engine is None:
+        return []
+    pr = page.rect
+    k = max(pr.width, pr.height) / 842.0  # the sizes below were measured on an A4 sheet
+    pm = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB)
+    img = np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, 3)
+    try:
+        boxes, _ = engine.text_detector(img)
+    except Exception:  # noqa: BLE001
+        return []
+    px = pm.width / pr.width
+    vertical, horizontal = [], []
+    for b in boxes if boxes is not None else []:
+        xs, ys = [float(q[0]) for q in b], [float(q[1]) for q in b]
+        rect = pymupdf.Rect(min(xs) / px, min(ys) / px, max(xs) / px, max(ys) / px)
+        w, h = rect.width, rect.height
+        if h > 1.8 * w and 40 * k <= h <= 320 * k and w <= 24 * k:
+            vertical.append(rect)
+        elif w >= 1.8 * h and 60 * k <= w <= 260 * k and h <= 18 * k:
+            horizontal.append(rect)
+    if len(vertical) > 25:  # most of the page is sideways text (a rotated scan): not marks
+        vertical = []
+    hits: list[pymupdf.Rect] = []
+    for rects, is_vertical, cap in ((vertical, True, 30), (horizontal, False, 40)):
+        for rect in rects[:cap]:
+            for piece in _split_at_gaps(page, rect, is_vertical, k):
+                length = piece.height if is_vertical else piece.width
+                if length >= 40 * k and _reads_as_url(page, piece, is_vertical):
+                    hits.append(piece)
+    return hits
+
+
 def _find_raster_marks(
     page: pymupdf.Page, trust_geometry: bool = False, doc_marks: list | None = None, dpi: int = 200,
     confirmed: list | None = None,
@@ -319,6 +379,8 @@ def _ensure_footer(page: pymupdf.Page, cfg: WatermarkConfig) -> bool:
         page.set_cropbox(page.mediabox)
         extended = True
         r = page.rect
+        # A scan can hold image content below the old page edge that the extension now reveals: the strip is cleaned first.
+        page.draw_rect(pymupdf.Rect(0, r.height - FOOTER_STRIP, r.width, r.height), color=None, fill=(1, 1, 1), overlay=True)
     _draw_footer(page, r.width / 2, r.height - 17.0, cfg)
     return extended
 
@@ -374,6 +436,16 @@ def replace_watermarks(doc: pymupdf.Document, cfg: WatermarkConfig, log: Callabl
                 if page.number in missing:  # this page did have a watermark after all
                     missing.discard(page.number)
                     res.pages_missing -= 1
+    # Web-address text in the middle of a scanned page (a sideways mark in the gutter, an address inside the text).
+    if cfg.raster_fallback and ocr_available():
+        for page in doc:
+            if page.get_text("text").strip():
+                continue
+            for rect in _find_body_url_marks(page):
+                _white_out(page, rect)
+                res.replaced += 1
+                res.body_removed += 1
+                log(f"page {page.number + 1}: web address removed from the page body")
     # Advertisement blocks sit at the end of the file, so only the last page is read for them.
     if cfg.raster_fallback and ocr_available():
         for page in list(doc)[-1:]:

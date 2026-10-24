@@ -101,6 +101,11 @@ backend version (`app/pdf/watermark.py`) handles them:
    diagonal `rtuonline.com` across the page body). In a 2-bit grey scan that mark is one flat light-grey tone while the
    text is darker, so only that tone is cleared, and only inside thick strokes of a long slanted shape. Text under the
    mark stays; thin text edges that share the tone are left alone. Pages that do not match are never touched.
+5. **Web addresses anywhere on a scanned page** (`_find_body_url_marks`): the text detector finds every line; thin sideways
+   lines and short horizontal lines are cut at wide gaps and each piece is read. A piece that reads as a web address
+   (`www.`, `http`, `.com` ...) is whited out, whatever site it names and however it is rotated, for example a mark in the
+   gutter between two pages printed on one sheet. The sentence beside an inline address is never touched.
+6. **Advertisement blocks** on the last page (phone numbers, WhatsApp, Telegram, Paytm and similar lines).
 Then the footer is added to every page. Cost: about 1 second per scanned page (OCR on the edge candidates plus picture matching).
 
 Known limits (not bugs, but you should know):

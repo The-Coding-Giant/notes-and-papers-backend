@@ -13,7 +13,7 @@ on:
         default: "all"
       brand_limit:
         description: "How many new PDFs to brand in this run (0 = none)"
-        default: "500"
+        default: "2500"
 
 concurrency:
   group: daily-sync
@@ -47,6 +47,16 @@ jobs:
       GOOGLE_SC_CREDENTIALS_JSON: ${{ secrets.GOOGLE_SC_CREDENTIALS_JSON }}
       GOOGLE_SC_SITE_URL: ${{ secrets.GOOGLE_SC_SITE_URL }}
     steps:
+      - name: Check that the repository secrets are set
+        run: |
+          missing=""
+          for n in DATABASE_URL JWT_SECRET NEXT_PUBLIC_SITE_URL BRAND_LINK_URL REVALIDATE_SECRET INDEXNOW_KEY BACKBLAZE_KEY_ID BACKBLAZE_APPLICATION_KEY BACKBLAZE_BUCKET BACKBLAZE_ENDPOINT TELEGRAM_BOT_TOKEN TELEGRAM_BACKUP_CHANNEL_ID; do
+            if [ -z "${!n}" ]; then missing="$missing $n"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Repository secrets are not set::Add these under Settings > Secrets and variables > Actions (repository secrets):$missing"
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip, cache-dependency-path: constraints.txt }
@@ -54,7 +64,7 @@ jobs:
       - name: Apply migrations
         run: alembic upgrade head
       - name: Sync
-        run: python -m app.cli sync "${{ github.event.inputs.site || 'all' }}" --brand-limit "${{ github.event.inputs.brand_limit || '500' }}"
+        run: python -m app.cli sync "${{ github.event.inputs.site || 'all' }}" --brand-limit "${{ github.event.inputs.brand_limit || '2500' }}"
       - name: SEO sync (page issues and Search Console numbers)
         if: always()
         run: python -m app.cli seo-sync

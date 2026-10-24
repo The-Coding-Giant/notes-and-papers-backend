@@ -48,6 +48,11 @@ class WatermarkResult:
     notes: list[str] = field(default_factory=list)
 
 
+# A web address inside a line of real text (digital PDFs): removed on its own, the words around it stay.
+_INLINE_URL = re.compile(
+    r"(?:https?://|www\.)[^\s<>\"')\]]+|\b[a-z0-9][a-z0-9-]{2,}(?:\.[a-z0-9-]+)*\.(?:com|in|org|net|co|info|online|edu|io|me|xyz|site|blog)\b(?:/[^\s<>\"')\]]*)?",
+    re.I,
+)
 _URL_LINE = re.compile(r"^\s*(https?://)?(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|in|org|net|co|info|edu)(/\S*)?\s*$", re.I)
 
 
@@ -64,6 +69,10 @@ def _find_matches(page: pymupdf.Page, targets: list[str]):
             if chars and _URL_LINE.match(text):  # a line that is nothing but a web address, whatever site it names
                 matches.append({"chars": [c for c, _ in chars], "span": chars[0][1], "dir": line["dir"]})
                 continue
+            for m in _INLINE_URL.finditer(text):
+                seg = chars[m.start() : m.end()]
+                if seg:
+                    matches.append({"chars": [c for c, _ in seg], "span": seg[0][1], "dir": line["dir"]})
             for target in targets:
                 t = target.lower()
                 start = 0
@@ -101,7 +110,9 @@ _BANDS = (
 )
 
 # What a website address looks like once read back from the image.
-_URL_LIKE = re.compile(r"(www\.|https?:|\.com\b|\.in\b|\.org\b|\.net\b|\.co\b|\.info\b|online\.|\.edu\b)", re.I)
+_TLDS = r"(?:com|in|org|net|co|info|edu|gov|online|io|me|xyz|site|blog|app|biz)"
+# "www." / "http", or a domain name of 3+ characters before the ending: "rtuonline.com" counts, "B.Com" (a degree) does not.
+_URL_LIKE = re.compile(r"(www\s?\.|https?\s?:|[a-z0-9-]{3,}\s?\.\s?" + _TLDS + r"\b)", re.I)
 
 _ocr = None
 _ocr_failed = False
@@ -125,6 +136,51 @@ def ocr_available() -> bool:
     return _get_ocr() is not None
 
 
+RETRY_BELOW = 0.6
+
+
+def _read_urls(engine, items: list[tuple[np.ndarray, tuple[int, ...]]]) -> list[bool]:
+    """Read many crops at once (the recogniser is much faster on a batch). Each item is (image, turns to try in order);
+    a crop is tried the next way round only when it was read with low confidence and was not an address."""
+    result = [False] * len(items)
+    pending = list(range(len(items)))
+    for stage in range(2):
+        idx = [i for i in pending if stage < len(items[i][1])]
+        if not idx:
+            break
+        imgs = [np.ascontiguousarray(np.rot90(items[i][0], items[i][1][stage])) if items[i][1][stage] else items[i][0] for i in idx]
+        try:
+            rows, _ = engine.text_recognizer(imgs)
+        except Exception:  # noqa: BLE001
+            break
+        pending = []
+        for i, (text, score) in zip(idx, rows, strict=False):
+            if float(score) >= 0.5 and _URL_LIKE.search(str(text)):
+                result[i] = True
+            elif float(score) < RETRY_BELOW:
+                pending.append(i)
+    return result
+
+
+def _read_url(engine, img: np.ndarray, rotations: tuple[int, ...]) -> bool:
+    """True when the text in `img` (tried at each quarter turn) reads as a web address."""
+    for turn in rotations:
+        im = np.ascontiguousarray(np.rot90(img, turn)) if turn else img
+        try:
+            # The recogniser alone: the full pipeline would also search the crop for text and its angle first (30x slower).
+            rows, _ = engine.text_recognizer([im])
+        except Exception:  # noqa: BLE001
+            return False
+        best = 0.0
+        for text, score in rows or []:
+            best = max(best, float(score))
+            if float(score) >= 0.5 and _URL_LIKE.search(str(text)):
+                return True
+        if best >= RETRY_BELOW:  # read with confidence and it is not an address: no need to try it turned round
+            return False
+    return False
+
+
 def _reads_as_url(page: pymupdf.Page, rect: pymupdf.Rect, vertical: bool) -> bool:
     """Read the text inside `rect` and say whether it is a website address (any site, not only the ones we know)."""
     engine = _get_ocr()
@@ -133,17 +189,8 @@ def _reads_as_url(page: pymupdf.Page, rect: pymupdf.Rect, vertical: bool) -> boo
     pad = pymupdf.Rect(rect.x0 - 2, rect.y0 - 2, rect.x1 + 2, rect.y1 + 2) & page.rect
     pm = page.get_pixmap(dpi=200, clip=pad, colorspace=pymupdf.csRGB)
     img = np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, 3)
-    for rot in (1, -1) if vertical else (0,):  # a rotated mark reads one way or the other
-        im = np.ascontiguousarray(np.rot90(img, rot)) if rot else img
-        try:
-            # The recogniser alone: the full pipeline would also search the crop for text and its angle first (30x slower).
-            rows, _ = engine.text_recognizer([im])
-        except Exception:  # noqa: BLE001
-            return False
-        for text, score in rows or []:
-            if float(score) >= 0.5 and _URL_LIKE.search(str(text)):
-                return True
-    return False
+    # Sideways text reads one way or the other; ordinary text may also be upside down.
+    return _read_url(engine, img, (1, -1) if vertical else (0, 2))
 
 
 # Advertisement / contact blocks that scanned papers carry (any site, any wording): "Whatsapp @ 9300930012 / Your old paper &
@@ -223,14 +270,48 @@ def _split_at_gaps(page: pymupdf.Page, rect: pymupdf.Rect, vertical: bool, k: fl
     return pieces
 
 
-def _find_body_url_marks(page: pymupdf.Page, dpi: int = 110) -> list[pymupdf.Rect]:
-    """Web-address text anywhere on a scanned page, whichever site it names and however it is rotated.
-
-    The text detector finds every line of text on the page. The lines that could be a watermark are read: thin vertical
-    lines (the usual sideways mark) and short horizontal lines (an address is 60 to 260 pt long). A line is returned only
-    when what it says looks like a website address, so ordinary text is never touched."""
+def _slanted_reads_as_url(page: pymupdf.Page, pts_pt: np.ndarray, angle: float) -> bool:
+    """Read one slanted line of text: cut it out (everything outside the line is blanked), turn it upright, read it."""
+    cv2 = mark_templates.cv2
     engine = _get_ocr()
-    if engine is None:
+    if cv2 is None or engine is None:
+        return False
+    x0, y0 = pts_pt.min(axis=0) - 4
+    x1, y1 = pts_pt.max(axis=0) + 4
+    clip = pymupdf.Rect(x0, y0, x1, y1) & page.rect
+    if clip.is_empty:
+        return False
+    pm = page.get_pixmap(dpi=200, clip=clip, colorspace=pymupdf.csRGB)
+    img = np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, 3).copy()
+    scale = pm.width / clip.width
+    poly = ((pts_pt - [clip.x0, clip.y0]) * scale).astype(np.int32)
+    mask = np.zeros(img.shape[:2], np.uint8)
+    cv2.fillPoly(mask, [poly], 255)
+    mask = cv2.dilate(mask, np.ones((7, 7), np.uint8))
+    img[mask == 0] = 255
+    h, w = img.shape[:2]
+    for theta in (angle, -angle):  # the sign of the measured angle depends on the library: try both
+        m = cv2.getRotationMatrix2D((w / 2, h / 2), theta, 1.0)
+        cos, sin = abs(m[0, 0]), abs(m[0, 1])
+        nw, nh = int(h * sin + w * cos), int(h * cos + w * sin)
+        m[0, 2] += nw / 2 - w / 2
+        m[1, 2] += nh / 2 - h / 2
+        upright = cv2.warpAffine(img, m, (nw, nh), flags=cv2.INTER_CUBIC, borderValue=(255, 255, 255))
+        if _read_url(engine, upright, (0, 2)):
+            return True
+    return False
+
+
+def _find_body_url_marks(page: pymupdf.Page, dpi: int = 110) -> list:
+    """Web-address text anywhere on a scanned page, whichever site it names, at any angle, even upside down.
+
+    The text detector finds every line of text on the page. Lines that could be a watermark are read: straight lines are
+    cut at wide gaps so that an address printed beside a sentence is judged on its own, slanted lines are cut out and turned
+    upright. A line is returned only when what it says looks like a website address, so ordinary text is never touched.
+    Returns page-space rectangles, or four-point quads for slanted lines."""
+    cv2 = mark_templates.cv2
+    engine = _get_ocr()
+    if engine is None or cv2 is None:
         return []
     pr = page.rect
     k = max(pr.width, pr.height) / 842.0  # the sizes below were measured on an A4 sheet
@@ -241,24 +322,41 @@ def _find_body_url_marks(page: pymupdf.Page, dpi: int = 110) -> list[pymupdf.Rec
     except Exception:  # noqa: BLE001
         return []
     px = pm.width / pr.width
-    vertical, horizontal = [], []
+    vertical, horizontal, slanted = [], [], []
     for b in boxes if boxes is not None else []:
-        xs, ys = [float(q[0]) for q in b], [float(q[1]) for q in b]
-        rect = pymupdf.Rect(min(xs) / px, min(ys) / px, max(xs) / px, max(ys) / px)
-        w, h = rect.width, rect.height
-        if h > 1.8 * w and 40 * k <= h <= 320 * k and w <= 24 * k:
-            vertical.append(rect)
-        elif w >= 1.8 * h and 60 * k <= w <= 260 * k and h <= 18 * k:
+        pts = np.array([[float(q[0]), float(q[1])] for q in b], np.float32)
+        (_, _), (rw, rh), ang = cv2.minAreaRect(pts)
+        length, thick = max(rw, rh) / px, min(rw, rh) / px
+        if thick > 24 * k or length < 40 * k:
+            continue
+        long_angle = (ang if rw >= rh else ang + 90.0) % 180.0
+        rect = pymupdf.Rect(pts[:, 0].min() / px, pts[:, 1].min() / px, pts[:, 0].max() / px, pts[:, 1].max() / px)
+        if min(long_angle, 180.0 - long_angle) <= 8:
             horizontal.append(rect)
+        elif abs(long_angle - 90.0) <= 8:
+            vertical.append(rect)
+        elif length <= 400 * k:
+            slanted.append((pts / px, long_angle if long_angle <= 90 else long_angle - 180))
     if len(vertical) > 25:  # most of the page is sideways text (a rotated scan): not marks
         vertical = []
-    hits: list[pymupdf.Rect] = []
-    for rects, is_vertical, cap in ((vertical, True, 30), (horizontal, False, 40)):
+    hits: list = []
+    pieces: list[pymupdf.Rect] = []
+    items: list[tuple[np.ndarray, tuple[int, ...]]] = []
+    for rects, is_vertical, cap in ((vertical, True, 30), (horizontal, False, 60)):
         for rect in rects[:cap]:
             for piece in _split_at_gaps(page, rect, is_vertical, k):
                 length = piece.height if is_vertical else piece.width
-                if length >= 40 * k and _reads_as_url(page, piece, is_vertical):
-                    hits.append(piece)
+                if 40 * k <= length <= 260 * k:
+                    pad = pymupdf.Rect(piece.x0 - 2, piece.y0 - 2, piece.x1 + 2, piece.y1 + 2) & pr
+                    cm = page.get_pixmap(dpi=200, clip=pad, colorspace=pymupdf.csRGB)
+                    pieces.append(piece)
+                    items.append((np.frombuffer(cm.samples, np.uint8).reshape(cm.height, cm.width, 3).copy(), (1, -1) if is_vertical else (0, 2)))
+    for piece, hit in zip(pieces, _read_urls(engine, items) if items else [], strict=False):
+        if hit:
+            hits.append(piece)
+    for pts_pt, angle in slanted[:8]:
+        if _slanted_reads_as_url(page, pts_pt, angle):
+            hits.append(pymupdf.Quad([pymupdf.Point(float(x), float(y)) for x, y in pts_pt[[0, 1, 3, 2]]]))
     return hits
 
 
@@ -442,7 +540,10 @@ def replace_watermarks(doc: pymupdf.Document, cfg: WatermarkConfig, log: Callabl
             if page.get_text("text").strip():
                 continue
             for rect in _find_body_url_marks(page):
-                _white_out(page, rect)
+                if isinstance(rect, pymupdf.Quad):
+                    page.draw_quad(rect, color=(1, 1, 1), fill=(1, 1, 1), width=2.5, overlay=True)
+                else:
+                    _white_out(page, rect)
                 res.replaced += 1
                 res.body_removed += 1
                 log(f"page {page.number + 1}: web address removed from the page body")

@@ -122,9 +122,16 @@ async def run_sync(
             progress(f"branding up to {brand_limit} new PDFs")
             b = await brand_papers(BrandOptions(limit=brand_limit), progress=lambda _m: None, factory=factory)
             summary["branding"] = {k: b[k] for k in ("total", "branded", "failed", "seconds") if k in b}
-            summary["branding"]["failures"] = b.get("failures", [])[:10]
-            if b.get("failed"):
-                summary["problems"].append(f"branding: {b['failed']} of {b['total']} failed (dead source links or file problems)")
+            failures = b.get("failures", [])
+            # A source file that returned 404 is gone for good: it is flagged for review and never retried, so it is a
+            # note, not a problem. Anything else (a broken file, storage or network trouble) is reported.
+            real = [f for f in failures if not str(f.get("error", "")).startswith("HTTP 404")]
+            summary["branding"]["dead_source_links"] = len(failures) - len(real)
+            summary["branding"]["failures"] = real[:10]
+            if real:
+                summary["problems"].append(
+                    f"branding: {len(real)} of {b['total']} failed ({real[0].get('error', '')[:120]})"
+                )
         except Exception as e:  # noqa: BLE001
             log.exception("branding step failed")
             summary["problems"].append(f"branding: {type(e).__name__}: {str(e)[:200]}")

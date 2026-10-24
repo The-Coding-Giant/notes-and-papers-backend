@@ -13,7 +13,7 @@ on:
         default: "all"
       brand_limit:
         description: "How many new PDFs to brand in this run (0 = none)"
-        default: "2500"
+        default: "1500"
 
 concurrency:
   group: daily-sync
@@ -64,7 +64,7 @@ jobs:
       - name: Apply migrations
         run: alembic upgrade head
       - name: Sync
-        run: python -m app.cli sync "${{ github.event.inputs.site || 'all' }}" --brand-limit "${{ github.event.inputs.brand_limit || '2500' }}"
+        run: python -m app.cli sync "${{ github.event.inputs.site || 'all' }}" --brand-limit "${{ github.event.inputs.brand_limit || '1500' }}"
       - name: SEO sync (page issues and Search Console numbers)
         if: always()
         run: python -m app.cli seo-sync

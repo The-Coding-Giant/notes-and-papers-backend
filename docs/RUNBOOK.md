@@ -96,6 +96,12 @@ answers, the missing object is also put back, so the next visitor gets the norma
 ("A file was served from the Telegram backup"). A paper with no Telegram copy returns 503 in that situation, so keep
 `TELEGRAM_BOT_TOKEN` and `TELEGRAM_BACKUP_CHANNEL_ID` set and let the daily sync back up new papers.
 
+## Which papers visitors see
+
+By default (`PUBLIC_ONLY_WITH_FILES=true`) the website lists only papers whose PDF is already stored, so nobody meets a
+"PDF coming soon" page, and the sitemap only holds pages that have a file. The catalogue therefore grows as the nightly sync
+brands more papers. Set it to `false` to list every imported paper again (those without a file then show "PDF coming soon").
+
 ## Changing the front and back cover pages
 
 Admin -> **Cover pages**: upload a PDF to replace the front or back cover (only its first page is used; portrait, up to 6 MB),

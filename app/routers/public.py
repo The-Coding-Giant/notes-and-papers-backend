@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
+import time
+from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.deps import CurrentUser, get_optional_user
+from app.core.deps import CurrentUser, get_optional_user, get_token_user
 from app.core.errors import ApiError
 from app.core.ratelimit import ip_hash, rate_limit
+from app.core.security import TokenUser
 from app.db.models import (
     Course,
     Download,
@@ -31,15 +35,16 @@ from app.db.models import (
     Term,
     University,
 )
-from app.db.session import get_session
+from app.db.session import get_session, get_session_factory
 from app.schemas import public as S
 from app.services import notify
 from app.services.filesend import file_response
-from app.services.queries import SUMMARY_COLUMNS, published_papers, to_summary
+from app.services.queries import SUMMARY_COLUMNS, published_papers, to_summary, visible_papers
 from app.services.search import SearchFilters, get_search_backend
 
 router = APIRouter()
-PUBLISHED = Paper.status == PaperStatus.published
+PUBLISHED = visible_papers()
+log = logging.getLogger(__name__)
 SITEMAP_PAGE_SIZE = 40_000
 
 
@@ -376,35 +381,72 @@ async def get_redirect(entity: Literal["paper"], slug: str, session: AsyncSessio
 async def download_paper(
     slug: str,
     request: Request,
+    background: BackgroundTasks,
     inline: bool = False,
     session: AsyncSession = Depends(get_session),
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: TokenUser | None = Depends(get_token_user),
 ):
     if user is None and not inline:  # downloads need an account; the site sends visitors to /login?next=...
         raise ApiError(401, "Sign in to download", headers={"WWW-Authenticate": "Bearer"})
-    paper = (
-        await session.execute(select(Paper).where(Paper.slug == slug, PUBLISHED))
-    ).scalar_one_or_none()
-    if paper is None:
-        raise ApiError(404, "Paper not found")
+    # Which paper and which stored file: remembered for a short while, so a repeat request does no database work.
+    now = time.monotonic()
+    found = _file_lookup.get(slug)
+    if found and now - found[0] < FILE_LOOKUP_SECONDS:
+        _, paper_id, paper_slug, file = found
+    else:
+        # Paper and its file in one query: every extra round trip to the database costs time the visitor waits.
+        row = (
+            await session.execute(
+                select(Paper.id, Paper.slug, File.id, File.r2_key, File.needs_covers, File.backup_telegram_file_id)
+                .select_from(Paper).outerjoin(File, File.id == Paper.file_id)
+                .where(Paper.slug == slug, PUBLISHED)
+            )
+        ).first()
+        if row is None:
+            raise ApiError(404, "Paper not found")
+        paper_id, paper_slug = row[0], row[1]
+        file = _StoredFile(row[2], row[3], bool(row[4]), row[5]) if row[2] is not None else None
+        if len(_file_lookup) > 5000:
+            _file_lookup.clear()
+        _file_lookup[slug] = (now, paper_id, paper_slug, file)
 
     # Only our own stored copy is ever served: the source site's address is never handed to a visitor. A paper whose
     # file has not been branded and stored yet is filled in by the nightly sync.
-    if paper.file_id is None:
+    if file is None:
         raise ApiError(404, "This PDF is being prepared. Please check back soon.")
-    file = await session.get(File, paper.file_id)
     response = await file_response(
-        file, filename=f"{paper.slug}.pdf", inline=inline,
+        file, filename=f"{paper_slug}.pdf", inline=inline,
         ttl=300 if inline else get_settings().download_url_ttl_seconds,
     )
-
-    if not inline:  # in-page preview is a view, not a download
-        session.add(Event(type="download_success", paper_id=paper.id, user_id=user.id if user else None, path=f"/papers/{slug}"))
-        paper.download_count = Paper.download_count + 1
-        session.add(Download(user_id=user.id if user else None, paper_id=paper.id, ip_hash=ip_hash(request)))
-        await session.commit()
+    if not inline:  # in-page preview is a view, not a download; counted after the file is on its way
+        background.add_task(_record_download, paper_id, slug, user.id if user else None, ip_hash(request))
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@dataclass(frozen=True)
+class _StoredFile:
+    """What serving a PDF needs to know about its file (a plain copy, so it can be kept between requests)."""
+
+    id: object
+    r2_key: str
+    needs_covers: bool
+    backup_telegram_file_id: str | None
+
+
+FILE_LOOKUP_SECONDS = 30
+_file_lookup: dict[str, tuple[float, object, str, _StoredFile | None]] = {}
+
+
+async def _record_download(paper_id, slug: str, user_id, ip: str | None) -> None:
+    try:
+        async with get_session_factory()() as session:
+            session.add(Event(type="download_success", paper_id=paper_id, user_id=user_id, path=f"/papers/{slug}"))
+            session.add(Download(user_id=user_id, paper_id=paper_id, ip_hash=ip))
+            await session.execute(update(Paper).where(Paper.id == paper_id).values(download_count=Paper.download_count + 1))
+            await session.commit()
+    except Exception:  # noqa: BLE001 - a lost counter must never fail a download
+        log.warning("could not record the download of %s", slug, exc_info=True)
 
 
 # ---------------------------------------------------------------------------------------- catalog & notes

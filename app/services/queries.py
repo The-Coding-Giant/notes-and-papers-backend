@@ -45,8 +45,16 @@ def published_papers(*columns) -> Select:
         .outerjoin(University, Course.university_id == University.id)
         .outerjoin(Exam, Paper.exam_id == Exam.id)
         .outerjoin(File, Paper.file_id == File.id)
-        .where(Paper.status == PaperStatus.published)
+        .where(visible_papers())
     )
+
+
+def visible_papers():
+    """SQL condition for the papers visitors may see: published, and (by default) with their PDF stored."""
+    cond = Paper.status == PaperStatus.published
+    if get_settings().public_only_with_files:
+        cond = cond & Paper.file_id.is_not(None)
+    return cond
 
 
 def thumbnail_url(key: str | None) -> str | None:

@@ -100,6 +100,8 @@ class Settings(BaseSettings):
     # True: stored PDFs hold only the paper (about 0.5 MB smaller each); the front and back covers are added when a file is
     # served. Keeps the whole catalogue inside Backblaze's free 10 GB.
     covers_at_download: bool = True
+    # True: the public site lists only papers whose PDF is already stored, so no visitor meets "PDF coming soon".
+    public_only_with_files: bool = True
     download_url_ttl_seconds: int = 60  # lifetime of a signed storage download link
     # Optional second backup besides Telegram: a Google Drive folder shared with a service account.
     google_drive_credentials_json: str = ""  # the JSON itself, or a path to the JSON file

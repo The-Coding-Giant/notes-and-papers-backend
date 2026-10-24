@@ -32,6 +32,7 @@ CACHE_SECONDS = 30
 class CoverSet:
     front: bytes | None = None  # None: use the shipped default
     back: bytes | None = None
+    version: str = "default"  # changes whenever an admin changes a cover (part of the PDF cache key)
 
 
 _cache: tuple[float, CoverSet] | None = None
@@ -56,10 +57,12 @@ async def current_covers() -> CoverSet:
     if _cache and time.monotonic() - _cache[0] < CACHE_SECONDS:
         return _cache[1]
     found: dict[str, bytes] = {}
+    shas: dict[str, str] = {}
     try:
         for which, meta in (await spec()).items():
             if which not in STORE_KEY or not isinstance(meta, dict):
                 continue
+            shas[which] = str(meta.get("sha256", ""))[:10]
             have = _bytes.get(which)
             if have and have[0] == meta.get("sha256"):
                 found[which] = have[1]
@@ -70,7 +73,7 @@ async def current_covers() -> CoverSet:
     except Exception:  # noqa: BLE001
         log.warning("could not load the custom covers; using the defaults", exc_info=True)
         return _cache[1] if _cache else CoverSet()
-    cs = CoverSet(front=found.get("front"), back=found.get("back"))
+    cs = CoverSet(front=found.get("front"), back=found.get("back"), version=f"{shas.get('front', 'd')}-{shas.get('back', 'd')}")
     _cache = (time.monotonic(), cs)
     return cs
 

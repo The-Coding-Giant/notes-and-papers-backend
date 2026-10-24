@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 from dataclasses import dataclass
 
 from fastapi import Depends, Header, Request
@@ -47,6 +48,12 @@ async def _load_profile(session: AsyncSession, tu: TokenUser) -> Profile:
     return profile
 
 
+# Loading a profile costs several round trips to the database; the same person usually makes several requests in a row.
+# A role change or a ban therefore takes effect within PROFILE_CACHE_SECONDS.
+PROFILE_CACHE_SECONDS = 60
+_profiles: dict[object, tuple[float, CurrentUser]] = {}
+
+
 async def get_current_user(
     authorization: str | None = Header(default=None),
     session: AsyncSession = Depends(get_session),
@@ -58,10 +65,30 @@ async def get_current_user(
         tu = await verify_token(token)
     except AuthError:
         raise ApiError(401, "Invalid or expired token", headers={"WWW-Authenticate": "Bearer"}) from None
+    hit = _profiles.get(tu.id)
+    if hit and time.monotonic() - hit[0] < PROFILE_CACHE_SECONDS:
+        return hit[1]
     profile = await _load_profile(session, tu)
     if profile.is_banned:
+        _profiles.pop(tu.id, None)
         raise ApiError(403, "This account has been suspended")
-    return CurrentUser(profile.id, tu.email, profile.role, profile.display_name)
+    user = CurrentUser(profile.id, tu.email, profile.role, profile.display_name)
+    if len(_profiles) > 2000:
+        _profiles.clear()
+    _profiles[tu.id] = (time.monotonic(), user)
+    return user
+
+
+async def get_token_user(authorization: str | None = Header(default=None)) -> TokenUser | None:
+    """Who is asking, from the signed token alone (no database): enough for downloads, which only need to know that
+    someone is signed in."""
+    token = _bearer(authorization)
+    if not token:
+        return None
+    try:
+        return await verify_token(token)
+    except AuthError:
+        return None
 
 
 async def get_optional_user(

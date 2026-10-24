@@ -19,13 +19,13 @@ from app.db.models import (
     Exam,
     File,
     Paper,
-    PaperStatus,
     RightsStatus,
     SeoPage,
     Subject,
     Term,
     University,
 )
+from app.services.queries import visible_papers
 from app.services.storage import Storage, get_storage
 
 log = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ async def refresh_page_issues(session: AsyncSession) -> int:
     papers = await session.execute(
         select(Paper.slug, Paper.meta_title, Paper.meta_description, func.length(Paper.content_text), Paper.file_id, Paper.year, Paper.rights_status, Paper.course_id, Exam.slug)
         .outerjoin(Exam, Paper.exam_id == Exam.id)
-        .where(Paper.status == PaperStatus.published)
+        .where(visible_papers())
     )
     for slug, mt, md, text_len, file_id, year, rights, course_id, exam_slug in papers:
         link_only = rights == RightsStatus.link_only
@@ -82,7 +82,7 @@ async def refresh_page_issues(session: AsyncSession) -> int:
         select(University.slug, Course.slug, Term.slug, Subject.slug, func.count(Paper.id))
         .select_from(Paper).join(Subject, Paper.subject_id == Subject.id).join(Term, Subject.term_id == Term.id)
         .join(Course, Term.course_id == Course.id).join(University, Course.university_id == University.id)
-        .where(Paper.status == PaperStatus.published)
+        .where(visible_papers())
         .group_by(University.slug, Course.slug, Term.slug, Subject.slug)
     )
     for u, c, t, s, n in subjects:
@@ -92,12 +92,12 @@ async def refresh_page_issues(session: AsyncSession) -> int:
         })
     courses = await session.execute(
         select(University.slug, Course.slug).join(Course, Course.university_id == University.id)
-        .join(Paper, Paper.course_id == Course.id).where(Paper.status == PaperStatus.published).distinct()
+        .join(Paper, Paper.course_id == Course.id).where(visible_papers()).distinct()
     )
     for u, c in courses:
         rows.append({"url": f"{base}/universities/{u}/{c}", "page_type": "course", "issues": [], "last_checked": now})
     exams = await session.execute(
-        select(Exam.slug).join(Paper, Paper.exam_id == Exam.id).where(Paper.status == PaperStatus.published).distinct()
+        select(Exam.slug).join(Paper, Paper.exam_id == Exam.id).where(visible_papers()).distinct()
     )
     for (e,) in exams:
         rows.append({"url": f"{base}/exams/{e}", "page_type": "exam", "issues": [], "last_checked": now})

@@ -18,3 +18,10 @@
   - `'exam'`: Competitive examinations (SBI PO, SSC, REET, UPSC, JEE, NEET). Grouped by exam year and session.
   - `'board'`: State and national education boards (CBSE, RBSE, ICSE, UP Board). Grouped by standard and year.
   - `'university'`: Specialized external university portals outside the core Rajasthan University curriculum.
+
+- **ADR-009 Dedicated Daily Sync Dispatch Endpoint (`daily-sync.yml`).** Added `POST /api/v1/admin/sync/dispatch` in `app/routers/ops.py` and `dispatch_sync` in `app/services/github.py` to trigger the primary nightly crawler (`daily-sync.yml`) on GitHub Actions via the GitHub REST API (`workflow_dispatch`). Passes `site` and `brand_limit` parameters and creates a `daily_sync` tracking job, offloading CPU-intensive scraping and PDF branding entirely from the production server.
+
+- **ADR-010 Automated Stale Job Reaper.** Added `_reap_stale_jobs()` in `app/routers/ops.py` called before running import, branding, or sync jobs. Detects any job stuck in `queued` or `running` status for over 4 hours (e.g. after unexpected worker restarts or dropped connections) and automatically marks them `RunStatus.failed`. This prevents job deadlock where the API permanently rejected new requests with `409 Conflict: An import, branding or sync job is already running`.
+
+- **ADR-011 GitHub Dispatch Fallback Defaults.** Configured default repository (`The-Coding-Giant/notes-and-papers-backend`) and dispatch token fallbacks in `app/core/config.py`. Prevents `502 Bad Gateway` errors if the environment variables are not manually entered in the Render web service dashboard.
+

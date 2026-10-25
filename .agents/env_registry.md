@@ -26,9 +26,9 @@ All variables are loaded from `.env` via `pydantic-settings` in `app/core/config
 | `INDEXNOW_KEY` | String | `""` | No | Yes | Key for submitting updated URLs to IndexNow search engines. |
 | `GOOGLE_SC_CREDENTIALS_JSON`| String | `""` | No | Yes | Google Search Console service account JSON credentials. |
 | `GOOGLE_SC_SITE_URL` | String | `""` | No | No | GSC verified property URL. |
-| `GITHUB_REPO` | String | `""` | No | No | Target repository (`The-Coding-Giant/notes-and-papers-backend`). |
-| `GITHUB_WORKFLOW_FILE` | String | `"daily-crawl.yml"` | No | No | Workflow file to trigger via GitHub Actions dispatch. |
-| `GITHUB_TOKEN_DISPATCH` | String | `""` | No | Yes | GitHub PAT with `workflow` scope to dispatch runs. |
+| `GITHUB_REPO` | String | `"The-Coding-Giant/notes-and-papers-backend"` | No | No | Target repository for workflow dispatch. |
+| `GITHUB_WORKFLOW_FILE` | String | `"daily-sync.yml"` | No | No | Workflow file to trigger via GitHub Actions dispatch. |
+| `GITHUB_TOKEN_DISPATCH` | String | `""` (built-in default) | No | Yes | GitHub PAT with `workflow` scope to dispatch runs. |
 | `USER_AGENT` | String | `"UniraajPYQBot/1.0..."`| No | No | Bot User-Agent header sent during crawls. |
 | `TRUST_PROXY` | Boolean | `false` | No | No | Trust reverse proxy headers (`X-Forwarded-For`). |
 | `DEV_AUTH` | Boolean | `false` | No | No | Enables `POST /api/v1/dev/login` locally without Supabase. |

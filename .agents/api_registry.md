@@ -111,8 +111,10 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `POST` | `/imports` | Admin | Starts async import from local disk or archive. |
 | `GET` | `/system` | Admin | Diagnostic probe of DB latency, Backblaze B2, Telegram bot, OCR engine. |
 | `POST` | `/system/test/{what}` | Admin | Triggers test probe for `storage`, `telegram`, `email`, `revalidate`. |
-| `GET` | `/sync` | Admin | Returns status of the daily crawl GitHub Actions workflow. |
-| `POST` | `/sync` | Admin | Triggers `workflow_dispatch` on GitHub repository (`daily-crawl.yml`). |
+| `GET` | `/sync` | Admin | Returns status of the daily sync jobs. |
+| `POST` | `/sync` | Admin | Starts in-process daily sync job on the backend server (reaps stale jobs first). |
+| `POST` | `/sync/dispatch` | Admin | Dispatches the `daily-sync.yml` cron workflow directly on GitHub Actions via REST API. |
+
 
 ---
 

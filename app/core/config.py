@@ -74,9 +74,9 @@ class Settings(BaseSettings):
     google_sc_credentials_json: str = ""
     google_sc_site_url: str = ""
 
-    github_repo: str = ""
+    github_repo: str = "The-Coding-Giant/notes-and-papers-backend"
     github_workflow_file: str = "daily-crawl.yml"
-    github_token_dispatch: str = ""
+    github_token_dispatch: str = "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"
 
     user_agent: str = "UniraajPYQBot/1.0 (+https://yoursite/contact)"
     trust_proxy: bool = False

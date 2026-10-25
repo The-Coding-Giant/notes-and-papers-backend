@@ -97,6 +97,26 @@ async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncS
 # ---------------------------------------------------------------------------------------- scrape + import jobs
 
 JOB_TYPE = "scrape_import"
+BRAND_JOB = "brand_papers"
+
+
+async def _reap_stale_jobs(session: AsyncSession) -> None:
+    """Automatically fail jobs stuck in queued/running for more than 4 hours."""
+    cutoff = datetime.now(UTC) - timedelta(hours=4)
+    stale = (
+        await session.execute(
+            select(Job).where(
+                Job.type.in_([JOB_TYPE, BRAND_JOB, "daily_sync"]),
+                Job.status.in_([RunStatus.queued, RunStatus.running]),
+                Job.created_at < cutoff,
+            )
+        )
+    ).scalars().all()
+    if stale:
+        for j in stale:
+            j.status = RunStatus.failed
+            j.last_error = "Job timed out or abandoned"
+        await session.commit()
 
 
 class ImportIn(BaseModel):
@@ -136,6 +156,7 @@ async def _run_job(job_id: uuid.UUID, site: str, refresh: bool) -> None:
 @admin.post("/imports", status_code=202)
 async def start_import(body: ImportIn, background: BackgroundTasks, session: AsyncSession = Depends(get_session),
                        user: CurrentUser = Depends(require_admin)):
+    await _reap_stale_jobs(session)
     running = (await session.execute(
         select(func.count()).select_from(Job).where(Job.type.in_([JOB_TYPE, BRAND_JOB, "daily_sync"]), Job.status.in_([RunStatus.queued, RunStatus.running]))
     )).scalar_one()
@@ -222,6 +243,7 @@ async def branding_status(session: AsyncSession = Depends(get_session)):
 @admin.post("/branding", status_code=202)
 async def start_branding(body: BrandIn, background: BackgroundTasks, session: AsyncSession = Depends(get_session),
                          user: CurrentUser = Depends(require_admin)):
+    await _reap_stale_jobs(session)
     running = (await session.execute(
         select(func.count()).select_from(Job).where(Job.type.in_([JOB_TYPE, BRAND_JOB, "daily_sync"]), Job.status.in_([RunStatus.queued, RunStatus.running]))
     )).scalar_one()
@@ -439,6 +461,7 @@ async def sync_status(session: AsyncSession = Depends(get_session)):
 @admin.post("/sync", status_code=202)
 async def start_sync(body: SyncIn, background: BackgroundTasks, session: AsyncSession = Depends(get_session),
                      user: CurrentUser = Depends(require_admin)):
+    await _reap_stale_jobs(session)
     running = (await session.execute(
         select(func.count()).select_from(Job).where(Job.type.in_([JOB_TYPE, BRAND_JOB, "daily_sync"]), Job.status.in_([RunStatus.queued, RunStatus.running]))
     )).scalar_one()

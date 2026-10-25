@@ -149,15 +149,15 @@ class PostgresSearch:
         total = (await session.execute(select(func.count()).select_from(base.order_by(None).subquery()))).scalar_one()
 
         clean = " ".join(pq.terms)
-        latest = Paper.published_at.desc().nulls_last()
+        latest = func.coalesce(Paper.branded_at, Paper.published_at, Paper.created_at).desc().nulls_last()
         if f.sort == "popular":
-            order = [Paper.download_count.desc(), latest, Paper.id]
+            order = [Paper.download_count.desc(), latest, Paper.id.desc()]
         elif f.sort == "year":
-            order = [Paper.year.desc().nulls_last(), Paper.title, Paper.id]
+            order = [Paper.year.desc().nulls_last(), latest, Paper.title, Paper.id.desc()]
         elif f.sort == "latest" or not clean:
-            order = [latest, Paper.year.desc().nulls_last(), Paper.id]
+            order = [latest, Paper.id.desc()]
         else:
-            order = [func.similarity(Paper.title, clean).desc(), Paper.year.desc().nulls_last(), latest, Paper.id]
+            order = [func.similarity(Paper.title, clean).desc(), Paper.year.desc().nulls_last(), latest, Paper.id.desc()]
         rows = (await session.execute(base.order_by(*order).limit(size).offset((page - 1) * size))).all()
 
         facets = await self._facets(session, where) if with_facets else None

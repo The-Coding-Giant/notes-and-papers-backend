@@ -449,3 +449,30 @@ async def start_sync(body: SyncIn, background: BackgroundTasks, session: AsyncSe
     await session.commit()
     background.add_task(_run_sync_job, job.id, body.model_dump())
     return {"id": str(job.id), "status": "queued"}
+
+
+@admin.post("/sync/dispatch", status_code=202)
+async def dispatch_github_sync(
+    body: SyncIn = SyncIn(),
+    session: AsyncSession = Depends(get_session),
+    user: CurrentUser = Depends(require_admin),
+):
+    """Dispatch the instant daily-sync cron workflow directly on GitHub Actions."""
+    from app.services import github
+
+    try:
+        await github.dispatch_sync(site=body.site, brand_limit=body.brand_limit)
+    except github.DispatchError as e:
+        raise ApiError(502, f"Could not dispatch GitHub Actions workflow: {e}") from e
+    except Exception as e:
+        raise ApiError(500, f"Failed to dispatch workflow: {e}") from e
+
+    job = Job(
+        type="daily_sync",
+        payload={"sites": [body.site], "brand_limit": body.brand_limit, "dispatched_github": True},
+        created_by=user.id,
+    )
+    session.add(job)
+    await session.commit()
+    return {"status": "dispatched", "workflow": "daily-sync.yml", "job_id": str(job.id)}
+

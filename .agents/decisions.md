@@ -1,0 +1,20 @@
+# Architecture Decision Records (ADRs) (notes-and-papers-backend-repo)
+
+- **ADR-001 FastAPI with SQLAlchemy 2.0 Asyncpg.** The backend uses Python 3.12+, FastAPI, and SQLAlchemy 2.0 async sessions (`async_sessionmaker[AsyncSession]`) running over `asyncpg`. This guarantees non-blocking I/O during heavy PDF streaming, file validation, and database operations.
+
+- **ADR-002 Supabase PostgreSQL Pooler on Port 5432.** Database queries run against Supabase PostgreSQL via the Session Pooler on port `5432` (`supabase_db_pooler_url`). In `app/core/config.py`, the `to_async_url` helper automatically strips obsolete `postgres://` prefixes, forces `postgresql+asyncpg://`, and safely percent-encodes complex passwords containing special characters (`@`, `:`, `/`).
+
+- **ADR-003 Backblaze B2 Object Storage via S3 API.** Binary PDFs are stored in Backblaze B2 through its S3-compatible API using `boto3`. For security, paper downloads are not served directly from public bucket paths; the backend generates a short-lived (60-second TTL) presigned GET URL after rate limits and download analytics are logged.
+
+- **ADR-004 Dual Redundant Backup via Telegram Channel.** To eliminate the risk of cloud storage data loss or accidental deletion, every ingested PDF is mirrored to a private Telegram channel via the Telegram Bot API (`backups.py`). The resulting `backup_telegram_file_id` and `backup_telegram_message_id` are recorded in the `files` table, creating an immutable secondary backup at zero infrastructure cost.
+
+- **ADR-005 OCR Watermark Replacement & Dynamic Cover Injection.** Source site watermarks (e.g., `uoronline.com`, `rtuonline.com`) are identified using `RapidOCR` (`rapidocr-onnxruntime`) and redacted via `PyMuPDF`. Rather than permanently baking large cover pages into every stored file, `covers_at_download = True` merges `Notes_and_Papers_Front.pdf` and `Notes_and_Papers_Back.pdf` dynamically at download time, saving ~0.5 MB per paper and keeping the entire archive within the 10 GB free tier.
+
+- **ADR-006 "Flag, Never Delete" Scraper Policy.** If an upstream university source website removes a paper, changes URL patterns, or experiences downtime, the crawler runner (`runner.py`) must never delete the row from PostgreSQL. Instead, the paper is flagged `missing_from_source = True`, preserving user bookmarks, search rankings, and historical access.
+
+- **ADR-007 Daily Sync Pipeline via GitHub Actions.** Periodic content crawling and normalization runs are executed by GitHub Actions (`daily-crawl.yml`). The admin dashboard `/ops/sync` endpoint and CLI `python -m app.cli sync` trigger runs on demand via the GitHub REST API (`workflow_dispatch`), offloading long-running crawls from the HTTP server process.
+
+- **ADR-008 Domain Taxonomy for Exams and School Boards (`Exam.kind`).** The `exams` table classifies entities using a `kind` column:
+  - `'exam'`: Competitive examinations (SBI PO, SSC, REET, UPSC, JEE, NEET). Grouped by exam year and session.
+  - `'board'`: State and national education boards (CBSE, RBSE, ICSE, UP Board). Grouped by standard and year.
+  - `'university'`: Specialized external university portals outside the core Rajasthan University curriculum.

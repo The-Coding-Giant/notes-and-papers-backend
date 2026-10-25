@@ -194,10 +194,19 @@ async def _drop_replaced_file(factory: async_sessionmaker[AsyncSession], file_id
 async def _mark_failed(factory: async_sessionmaker[AsyncSession], row: Row, error: str) -> None:
     async with factory() as session:
         paper = await session.get(Paper, row.id)
+        if paper is None:
+            return
         paper.brand_info = {"error": error, "failed_at": datetime.now(UTC).isoformat(timespec="seconds")}
-        if error.startswith("HTTP 404"):
-            paper.missing_from_source = True  # the source file is gone: flagged for review, never deleted
+        err_lower = error.lower()
+        if (
+            error.startswith("HTTP 404")
+            or error.startswith("HTTP 410")
+            or "not return a pdf" in err_lower
+            or "not a real paper" in err_lower
+        ):
+            paper.missing_from_source = True  # the source file is gone or invalid: flagged for review, never deleted
         await session.commit()
+
 
 
 async def select_rows(session: AsyncSession, o: BrandOptions) -> list[Row]:

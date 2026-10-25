@@ -123,9 +123,18 @@ async def run_sync(
             b = await brand_papers(BrandOptions(limit=brand_limit), progress=lambda _m: None, factory=factory)
             summary["branding"] = {k: b[k] for k in ("total", "branded", "failed", "seconds") if k in b}
             failures = b.get("failures", [])
-            # A source file that returned 404 is gone for good: it is flagged for review and never retried, so it is a
-            # note, not a problem. Anything else (a broken file, storage or network trouble) is reported.
-            real = [f for f in failures if not str(f.get("error", "")).startswith("HTTP 404")]
+            # Source files that returned 404 or corrupted/non-PDF content are invalid source links:
+            # they are flagged for review and not retried. Only genuine system/storage failures are reported as problems.
+            def _is_dead_source(err: str) -> bool:
+                e = str(err).lower()
+                return (
+                    e.startswith("http 404")
+                    or e.startswith("http 410")
+                    or "not return a pdf" in e
+                    or "not a real paper" in e
+                )
+
+            real = [f for f in failures if not _is_dead_source(f.get("error", ""))]
             summary["branding"]["dead_source_links"] = len(failures) - len(real)
             summary["branding"]["failures"] = real[:10]
             if real:

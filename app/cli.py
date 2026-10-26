@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import logging
 import sys
+import uuid
 
 from app.core.logging import setup_logging
 from app.db import session as db
@@ -270,7 +271,6 @@ async def cmd_seo_meta(args) -> int:
 
 async def cmd_sync(args) -> int:
     """The daily job: scrape, import, flag missing, SEO metadata, brand a batch, refresh the website."""
-    import uuid
     from app.ingest.sync import run_sync
 
     job_id = None
@@ -286,6 +286,7 @@ async def cmd_sync(args) -> int:
         refresh=not args.cached,
         job_id=job_id,
     )
+    log.info("Daily sync complete: %s", summary)
     # Return 0 so GitHub Actions marks the scheduled/dispatched sync as succeeded.
     # Non-fatal branding skips or 404s are recorded in DB and notified via notify.alert.
     return 0

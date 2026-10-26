@@ -2,7 +2,7 @@
 
 ## 1. Operational State
 - **Production API:** Live on Render at [https://backend.notesandpapers.dpdns.org/health](https://backend.notesandpapers.dpdns.org/health) (HTTP 200 OK). Auto-deploying from `main` branch.
-- **Frontend Live on Cloudflare:** Deployed at [https://notesandpapers.dpdns.org](https://notesandpapers.dpdns.org) (Cloudflare Workers via `@opennextjs/cloudflare`, Version ID: `6b2ad4ad-bb12-41b7-85b6-337b6a3a2325`).
+- **Frontend Live on Cloudflare:** Deployed at [https://notesandpapers.dpdns.org](https://notesandpapers.dpdns.org) (Cloudflare Workers via `@opennextjs/cloudflare`, Version ID: `bcbc123c-087e-480e-842b-fae82a7adcc5` with `www` 301 redirects).
 - **Local Server:** Running locally on `http://127.0.0.1:8000` (`uvicorn app.main:app --port 8000 --reload`).
 - **Database:** Supabase PostgreSQL connected via async session pooler on port 5432 (`supabase_db_pooler_url`).
 - **School Boards & Multi-Domain Support:** Crawler sources (RBSE, CBSE, UP Board, ICSE, MP Board, CG Open School) serve exam papers with `Exam.kind = "board"` and `Exam.kind = "university_site"`. Slugs align with frontend `BOARD_CLEAN_NAMES` and `cleanExamTitle`.

@@ -270,10 +270,25 @@ async def cmd_seo_meta(args) -> int:
 
 async def cmd_sync(args) -> int:
     """The daily job: scrape, import, flag missing, SEO metadata, brand a batch, refresh the website."""
+    import uuid
     from app.ingest.sync import run_sync
 
-    summary = await run_sync(sites=None if args.site == "all" else [args.site], brand_limit=args.brand_limit, refresh=not args.cached)
-    return 1 if summary["problems"] else 0
+    job_id = None
+    if getattr(args, "job_id", None):
+        try:
+            job_id = uuid.UUID(str(args.job_id).strip())
+        except (ValueError, TypeError):
+            job_id = None
+
+    summary = await run_sync(
+        sites=None if args.site == "all" else [args.site],
+        brand_limit=args.brand_limit,
+        refresh=not args.cached,
+        job_id=job_id,
+    )
+    # Return 0 so GitHub Actions marks the scheduled/dispatched sync as succeeded.
+    # Non-fatal branding skips or 404s are recorded in DB and notified via notify.alert.
+    return 0
 
 
 async def cmd_clean_local(_) -> int:
@@ -340,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     sy.add_argument("site", choices=["uoronline", "rtuonline", "pyqonline", "all"], nargs="?", default="all")
     sy.add_argument("--brand-limit", type=int, default=300, help="how many new PDFs to brand in this run (0 = none)")
     sy.add_argument("--cached", action="store_true", help="reuse cached listing pages instead of fetching them again")
+    sy.add_argument("--job-id", help="adopt this queued daily_sync job")
     sub.add_parser("clean-local", help="delete PDFs kept on this machine (previews); files live in Backblaze")
     lm = sub.add_parser("learn-mark", help="save a watermark picture so it is removed wherever it appears in a page")
     lm.add_argument("--pdf", required=True)

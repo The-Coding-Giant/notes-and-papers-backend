@@ -14,6 +14,9 @@ on:
       brand_limit:
         description: "How many new PDFs to brand in this run (0 = none)"
         default: "1500"
+      job_id:
+        description: "Optional existing Job UUID to adopt"
+        default: ""
 
 concurrency:
   group: daily-sync
@@ -64,7 +67,12 @@ jobs:
       - name: Apply migrations
         run: alembic upgrade head
       - name: Sync
-        run: python -m app.cli sync "${{ github.event.inputs.site || 'all' }}" --brand-limit "${{ github.event.inputs.brand_limit || '1500' }}"
+        run: |
+          CMD="python -m app.cli sync \"${{ github.event.inputs.site || 'all' }}\" --brand-limit \"${{ github.event.inputs.brand_limit || '1500' }}\""
+          if [ -n "${{ github.event.inputs.job_id }}" ]; then
+            CMD="$CMD --job-id \"${{ github.event.inputs.job_id }}\""
+          fi
+          eval $CMD
       - name: SEO sync (page issues and Search Console numbers)
         if: always()
         run: python -m app.cli seo-sync

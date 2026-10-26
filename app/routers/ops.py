@@ -101,21 +101,26 @@ BRAND_JOB = "brand_papers"
 
 
 async def _reap_stale_jobs(session: AsyncSession) -> None:
-    """Automatically fail jobs stuck in queued/running for more than 4 hours."""
-    cutoff = datetime.now(UTC) - timedelta(hours=4)
+    """Automatically fail jobs stuck in queued for >20m or running for >3h."""
+    now = datetime.now(UTC)
+    cutoff_queued = now - timedelta(minutes=20)
+    cutoff_running = now - timedelta(hours=3)
     stale = (
         await session.execute(
             select(Job).where(
                 Job.type.in_([JOB_TYPE, BRAND_JOB, "daily_sync"]),
-                Job.status.in_([RunStatus.queued, RunStatus.running]),
-                Job.created_at < cutoff,
+                (
+                    (Job.status == RunStatus.queued) & (Job.created_at < cutoff_queued)
+                ) | (
+                    (Job.status == RunStatus.running) & (Job.created_at < cutoff_running)
+                ),
             )
         )
     ).scalars().all()
     if stale:
         for j in stale:
             j.status = RunStatus.failed
-            j.last_error = "Job timed out or abandoned"
+            j.last_error = "Job timed out or superseded"
         await session.commit()
 
 
@@ -448,6 +453,7 @@ async def _run_sync_job(job_id: uuid.UUID, body: dict) -> None:
 
 @admin.get("/sync")
 async def sync_status(session: AsyncSession = Depends(get_session)):
+    await _reap_stale_jobs(session)
     jobs = (await session.execute(select(Job).where(Job.type == "daily_sync").order_by(Job.created_at.desc()).limit(15))).scalars().all()
     return {
         "jobs": [
@@ -483,19 +489,28 @@ async def dispatch_github_sync(
     """Dispatch the instant daily-sync cron workflow directly on GitHub Actions."""
     from app.services import github
 
-    try:
-        await github.dispatch_sync(site=body.site, brand_limit=body.brand_limit)
-    except github.DispatchError as e:
-        raise ApiError(502, f"Could not dispatch GitHub Actions workflow: {e}") from e
-    except Exception as e:
-        raise ApiError(500, f"Failed to dispatch workflow: {e}") from e
-
+    await _reap_stale_jobs(session)
     job = Job(
         type="daily_sync",
         payload={"sites": [body.site], "brand_limit": body.brand_limit, "dispatched_github": True},
         created_by=user.id,
+        status=RunStatus.queued,
     )
     session.add(job)
     await session.commit()
+
+    try:
+        await github.dispatch_sync(site=body.site, brand_limit=body.brand_limit, job_id=str(job.id))
+    except github.DispatchError as e:
+        job.status = RunStatus.failed
+        job.last_error = f"GitHub dispatch failed: {e}"[:500]
+        await session.commit()
+        raise ApiError(502, f"Could not dispatch GitHub Actions workflow: {e}") from e
+    except Exception as e:
+        job.status = RunStatus.failed
+        job.last_error = f"Workflow dispatch error: {e}"[:500]
+        await session.commit()
+        raise ApiError(500, f"Failed to dispatch workflow: {e}") from e
+
     return {"status": "dispatched", "workflow": "daily-sync.yml", "job_id": str(job.id)}
 

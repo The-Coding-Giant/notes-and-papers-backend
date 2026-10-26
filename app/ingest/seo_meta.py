@@ -26,7 +26,12 @@ TERM = {"part": "Part", "semester": "Semester", "year": "Year"}
 
 
 def _short_university(name: str) -> str:
-    """"Rajasthan Technical University (RTU)" -> "RTU", "Rajasthan University" -> "RU"."""
+    """"Rajasthan Technical University (RTU)" -> "RTU", "Rajasthan University" -> "UNIRAJ"."""
+    low = name.lower()
+    if "rajasthan technical" in low or "rtu" in low:
+        return "RTU Kota"
+    if "rajasthan university" in low or "uniraj" in low:
+        return "UNIRAJ"
     return "".join(w[0] for w in name.split() if w[0].isupper()) or name
 
 
@@ -59,6 +64,10 @@ def build_meta(r: dict) -> tuple[str, str, list[str]]:
                      if len(" ".join(d.split())) <= 158), base)
         kw += [subject, f"{subject} {kind.lower()}", f"{where} {kind.lower()}", f"{subject} {year}" if year else "", code or "",
                uni, short, f"{r['course_name']} previous year paper", "PYQ", "PDF download"]
+        if "rajasthan university" in uni.lower():
+            kw += ["UNIRAJ", "UOR", "RU Jaipur", f"UNIRAJ {r['course_name']}", f"UNIRAJ {subject}"]
+        elif "rajasthan technical" in uni.lower():
+            kw += ["RTU Kota", f"RTU {r['course_name']}", f"RTU {subject}"]
     else:  # an exam / board paper
         exam = r["exam_name"] or ""
         t = r["title"]

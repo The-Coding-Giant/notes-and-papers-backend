@@ -21,9 +21,9 @@ import asyncio
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
@@ -85,12 +85,38 @@ async def run_sync(
     summary: dict = {"started_at": started.isoformat(timespec="seconds"), "sites": {}, "problems": []}
 
     async with factory() as session:
+        if job_id is not None:
+            job = await session.get(Job, job_id)
+            if job:
+                job.status = RunStatus.running
+                job.locked_at, job.attempts = started, (job.attempts or 0) + 1
+                await session.commit()
         if job_id is None:
-            job = Job(type=JOB_TYPE, payload={"sites": sites, "brand_limit": brand_limit}, status=RunStatus.running)
-            job.locked_at, job.attempts = started, 1
-            session.add(job)
-            await session.commit()
-            job_id = job.id
+            # Check for any pending queued daily_sync job created recently (e.g. from GitHub dispatch or admin UI)
+            cutoff = started - timedelta(hours=2)
+            pending = (
+                await session.execute(
+                    select(Job)
+                    .where(
+                        Job.type == JOB_TYPE,
+                        Job.status == RunStatus.queued,
+                        Job.created_at >= cutoff,
+                    )
+                    .order_by(Job.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if pending:
+                job_id = pending.id
+                pending.status = RunStatus.running
+                pending.locked_at, pending.attempts = started, (pending.attempts or 0) + 1
+                await session.commit()
+            else:
+                job = Job(type=JOB_TYPE, payload={"sites": sites, "brand_limit": brand_limit}, status=RunStatus.running)
+                job.locked_at, job.attempts = started, 1
+                session.add(job)
+                await session.commit()
+                job_id = job.id
 
     for site in sites:
         info: dict = {}
@@ -163,9 +189,25 @@ async def run_sync(
     summary["seconds"] = round(time.monotonic() - t0, 1)
     status = RunStatus.succeeded if not summary["problems"] else RunStatus.partial
     async with factory() as session:
-        job = await session.get(Job, job_id)
-        job.status, job.payload = status, {**job.payload, "result": summary}
-        job.last_error = "; ".join(summary["problems"])[:500] or None
+        if job_id:
+            job = await session.get(Job, job_id)
+            if job:
+                job.status = status
+                job.payload = {**(job.payload or {}), "result": summary}
+                job.last_error = "; ".join(summary["problems"])[:500] or None
+        # Cancel any other stale queued daily_sync jobs so they don't block the UI
+        stale_queued = (
+            await session.execute(
+                select(Job).where(
+                    Job.type == JOB_TYPE,
+                    Job.status == RunStatus.queued,
+                    Job.id != job_id,
+                )
+            )
+        ).scalars().all()
+        for sq in stale_queued:
+            sq.status = RunStatus.failed
+            sq.last_error = "Superseded by completed sync run"
         await session.commit()
     if summary["problems"]:
         await notify.alert("Daily sync finished with problems", "\n".join(summary["problems"]))

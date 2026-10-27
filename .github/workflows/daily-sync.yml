@@ -3,9 +3,10 @@ name: Daily sync
 # Every night: look at uoronline.com, rtuonline.com and pyqonline.com, add new papers, brand + store a batch of new PDFs in Backblaze B2 (and back them up to Telegram),
 # write SEO metadata, refresh the website, ping search engines. Same code as `python -m app.cli sync`.
 # Secrets use the same names as the API's environment variables. DATABASE_URL must be Supabase's Session pooler string (port 5432): GitHub runners have no IPv6, so the "Direct" string cannot connect.
+# Automatic schedule paused for 5 days until Nov 01, 2026 to conserve remaining GitHub Actions minutes (used 1,837/2,000 mins).
+# schedule:
+#   - cron: "0 21 * * *"   # 21:00 UTC = 02:30 IST. Scheduled runs can start 5-30 min late: never depend on exact timing.
 on:
-  schedule:
-    - cron: "0 21 * * *"   # 21:00 UTC = 02:30 IST. Scheduled runs can start 5-30 min late: never depend on exact timing.
   workflow_dispatch:
     inputs:
       site:

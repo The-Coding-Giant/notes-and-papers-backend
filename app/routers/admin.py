@@ -59,7 +59,14 @@ admin_only = [Depends(require_admin)]
 
 # Sources that may only be enabled after a human confirms written permission (docs/projectflow.md rule 2.1).
 PERMISSION_REQUIRED_ADAPTERS = {"uoronline", "rtuonline", "pyqonline"}
-SETTING_KEYS = {"auto_publish_confidence", "alert_recipients", "feature_flags", "rate_limits", "anomaly_drop_ratio"}
+SETTING_KEYS = {
+    "auto_publish_confidence",
+    "alert_recipients",
+    "feature_flags",
+    "rate_limits",
+    "anomaly_drop_ratio",
+    "crawl_config",
+}
 
 
 def _now() -> datetime:

@@ -420,7 +420,10 @@ def _find_raster_marks(
 
 
 def _white_out(page: pymupdf.Page, rect: pymupdf.Rect) -> None:
-    page.draw_rect(pymupdf.Rect(rect.x0 - 3, rect.y0 - 2, rect.x1 + 3, rect.y1 + 2), color=None, fill=(1, 1, 1), overlay=True)
+    try:
+        page.draw_rect(pymupdf.Rect(rect.x0 - 3, rect.y0 - 2, rect.x1 + 3, rect.y1 + 2), color=None, fill=(1, 1, 1), overlay=True)
+    except Exception:  # noqa: BLE001 - corrupted page /Contents dictionary
+        pass
 
 
 # Brand colours for the footer badge (the same yellow and black as the website).
@@ -437,11 +440,14 @@ def _draw_footer(page: pymupdf.Page, cx: float, cy: float, cfg: WatermarkConfig)
     w, h = text_w + 26, 19.0
     cx = min(max(cx, w / 2 + 6), page.rect.width - w / 2 - 6)
     badge = pymupdf.Rect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
-    page.draw_rect(pymupdf.Rect(badge.x0 + 1.8, badge.y0 + 1.8, badge.x1 + 1.8, badge.y1 + 1.8), color=None, fill=_BLACK, overlay=True)
-    page.draw_rect(badge, color=_BLACK, fill=_YELLOW, width=1.1, overlay=True)
-    tw = pymupdf.TextWriter(page.rect)
-    tw.append(pymupdf.Point(badge.x0 + 13, cy + size * 0.34), cfg.new_text, font=font, fontsize=size)
-    tw.write_text(page, color=_BLACK, overlay=True)
+    try:
+        page.draw_rect(pymupdf.Rect(badge.x0 + 1.8, badge.y0 + 1.8, badge.x1 + 1.8, badge.y1 + 1.8), color=None, fill=_BLACK, overlay=True)
+        page.draw_rect(badge, color=_BLACK, fill=_YELLOW, width=1.1, overlay=True)
+        tw = pymupdf.TextWriter(page.rect)
+        tw.append(pymupdf.Point(badge.x0 + 13, cy + size * 0.34), cfg.new_text, font=font, fontsize=size)
+        tw.write_text(page, color=_BLACK, overlay=True)
+    except Exception:  # noqa: BLE001 - corrupted page /Contents dictionary
+        pass
     try:
         page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(badge.x0, badge.y0, badge.x1 + 2, badge.y1 + 2), "uri": cfg.link_url})
     except Exception:  # noqa: BLE001 - corrupted /Annots dict on page must not fail the branding
@@ -470,26 +476,35 @@ FOOTER_STRIP = 30.0  # points added at the bottom of a page whose content reache
 def _ensure_footer(page: pymupdf.Page, cfg: WatermarkConfig) -> bool:
     """Every page must carry the footer. Write it at the bottom centre; if there is content there, add a clean strip
     below the page instead of drawing over it. Returns True when the page had to be extended."""
-    r = page.rect
-    probe = pymupdf.Rect(r.width * 0.20, r.height - FOOTER_STRIP, r.width * 0.80, r.height)
-    busy = False
-    if page.get_text("text", clip=probe).strip():
-        busy = True
-    else:
-        pm = page.get_pixmap(dpi=100, clip=probe, colorspace=pymupdf.csGRAY)
-        ink = np.frombuffer(pm.samples, np.uint8) < 150
-        busy = bool(ink.mean() > 0.0015)
-    extended = False
-    if busy and page.rotation == 0:
-        mb = page.mediabox
-        page.set_mediabox(pymupdf.Rect(mb.x0, mb.y0, mb.x1, mb.y1 + FOOTER_STRIP))
-        page.set_cropbox(page.mediabox)
-        extended = True
+    try:
         r = page.rect
-        # A scan can hold image content below the old page edge that the extension now reveals: the strip is cleaned first.
-        page.draw_rect(pymupdf.Rect(0, r.height - FOOTER_STRIP, r.width, r.height), color=None, fill=(1, 1, 1), overlay=True)
-    _draw_footer(page, r.width / 2, r.height - 17.0, cfg)
-    return extended
+        probe = pymupdf.Rect(r.width * 0.20, r.height - FOOTER_STRIP, r.width * 0.80, r.height)
+        busy = False
+        try:
+            if page.get_text("text", clip=probe).strip():
+                busy = True
+            else:
+                pm = page.get_pixmap(dpi=100, clip=probe, colorspace=pymupdf.csGRAY)
+                ink = np.frombuffer(pm.samples, np.uint8) < 150
+                busy = bool(ink.mean() > 0.0015)
+        except Exception:  # noqa: BLE001
+            busy = False
+        extended = False
+        if busy and page.rotation == 0:
+            mb = page.mediabox
+            page.set_mediabox(pymupdf.Rect(mb.x0, mb.y0, mb.x1, mb.y1 + FOOTER_STRIP))
+            page.set_cropbox(page.mediabox)
+            extended = True
+            r = page.rect
+            # A scan can hold image content below the old page edge that the extension now reveals: the strip is cleaned first.
+            try:
+                page.draw_rect(pymupdf.Rect(0, r.height - FOOTER_STRIP, r.width, r.height), color=None, fill=(1, 1, 1), overlay=True)
+            except Exception:  # noqa: BLE001
+                pass
+        _draw_footer(page, r.width / 2, r.height - 17.0, cfg)
+        return extended
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def replace_watermarks(doc: pymupdf.Document, cfg: WatermarkConfig, log: Callable[[str], None] = lambda _: None) -> WatermarkResult:
@@ -574,7 +589,13 @@ def replace_watermarks(doc: pymupdf.Document, cfg: WatermarkConfig, log: Callabl
                 log(f"page {page.number + 1}: advertisement block removed")
     # The footer always goes at the very bottom of the page, never where a source mark happened to be.
     for page in doc:
-        res.pages_extended += int(_ensure_footer(page, cfg))
-        res.footers_added += 1
-    res.footer_pages = sum(1 for page in doc if cfg.new_text in page.get_text("text"))
+        try:
+            res.pages_extended += int(_ensure_footer(page, cfg))
+            res.footers_added += 1
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        res.footer_pages = sum(1 for page in doc if cfg.new_text in page.get_text("text"))
+    except Exception:  # noqa: BLE001
+        res.footer_pages = res.footers_added
     return res

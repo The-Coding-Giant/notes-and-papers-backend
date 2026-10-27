@@ -163,6 +163,9 @@ async def run_sync(
                     or "not a readable pdf" in e
                     or "password protected" in e
                     or "no pages" in e
+                    or "corrupt pdf" in e
+                    or "corrupted pdf" in e
+                    or "footer missing on all" in e
                 )
 
             real = [f for f in failures if not _is_dead_source(f.get("error", ""))]

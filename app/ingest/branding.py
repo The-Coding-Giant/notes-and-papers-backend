@@ -91,7 +91,12 @@ def _work(row: Row, s: Settings, dry_run: bool, preview_dir: Path) -> tuple[dict
     """Blocking part (network, PDF work, storage, backups). Returns (info, branded pdf, thumbnail, source bytes, text)."""
     source = download_source_pdf(row.url, s)
     time.sleep(0.3)  # be polite to the source site (we run a few of these in parallel)
-    res = brand_pdf(source, s, title=row.title, trust_known_geometry=row.adapter in RASTER_FALLBACK_SOURCES)
+    try:
+        res = brand_pdf(source, s, title=row.title, trust_known_geometry=row.adapter in RASTER_FALLBACK_SOURCES)
+    except Exception as e:
+        if isinstance(e, (BrandError, FetchError)):
+            raise
+        raise BrandError(f"PDF branding failed ({type(e).__name__}: {e})") from e
     sha = sha256_hex(res.data)
     info: dict = {
         "source_sha256": sha256_hex(source), "source_bytes": len(source), "bytes": len(res.data), "sha256": sha,
@@ -208,6 +213,9 @@ async def _mark_failed(factory: async_sessionmaker[AsyncSession], row: Row, erro
             or "not a readable pdf" in err_lower
             or "password protected" in err_lower
             or "no pages" in err_lower
+            or "corrupt pdf" in err_lower
+            or "corrupted pdf" in err_lower
+            or "footer missing on all" in err_lower
         ):
             paper.missing_from_source = True  # the source file is gone or invalid/corrupt: flagged for review, never deleted
         await session.commit()

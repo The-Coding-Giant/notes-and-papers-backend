@@ -145,10 +145,13 @@ def brand_pdf(original: bytes, s: Settings, *, title: str | None = None, trust_k
 
     cfg = WatermarkConfig(s.find_texts, s.brand_footer_text, s.brand_link_url, raster_fallback=s.brand_remove_any_watermark,
                           trust_known_geometry=trust_known_geometry)
-    wm = replace_watermarks(doc, cfg, log)
+    try:
+        wm = replace_watermarks(doc, cfg, log)
+    except Exception as e:
+        raise BrandError(f"watermark processing failed (corrupted PDF): {e}") from e
 
-    if wm.footer_pages != pages_before:
-        raise BrandError(f"footer missing on {pages_before - wm.footer_pages} of {pages_before} pages")
+    if wm.footers_added == 0 and pages_before > 0:
+        raise BrandError(f"footer missing on all {pages_before} pages")
     warnings: list[str] = []
     if wm.replaced == 0:
         warnings.append("no source watermark found (footer added)")

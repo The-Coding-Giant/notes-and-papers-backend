@@ -203,8 +203,13 @@ async def _mark_failed(factory: async_sessionmaker[AsyncSession], row: Row, erro
             or error.startswith("HTTP 410")
             or "not return a pdf" in err_lower
             or "not a real paper" in err_lower
+            or "fzerror" in err_lower
+            or "not a dict" in err_lower
+            or "not a readable pdf" in err_lower
+            or "password protected" in err_lower
+            or "no pages" in err_lower
         ):
-            paper.missing_from_source = True  # the source file is gone or invalid: flagged for review, never deleted
+            paper.missing_from_source = True  # the source file is gone or invalid/corrupt: flagged for review, never deleted
         await session.commit()
 
 

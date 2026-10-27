@@ -158,6 +158,11 @@ async def run_sync(
                     or e.startswith("http 410")
                     or "not return a pdf" in e
                     or "not a real paper" in e
+                    or "fzerror" in e
+                    or "not a dict" in e
+                    or "not a readable pdf" in e
+                    or "password protected" in e
+                    or "no pages" in e
                 )
 
             real = [f for f in failures if not _is_dead_source(f.get("error", ""))]

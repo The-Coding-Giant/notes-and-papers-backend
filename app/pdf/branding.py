@@ -92,7 +92,10 @@ def _add_cover(out: pymupdf.Document, cover: Path | bytes, width: float, *, at: 
     page = out.new_page(pno=at, width=width, height=ch * sx)
     page.insert_image(page.rect, stream=jpeg)
     for uri, (x0, y0, x1, y1) in links:
-        page.insert_link({"kind": pymupdf.LINK_URI, "uri": uri, "from": pymupdf.Rect(x0 * sx, y0 * sx, x1 * sx, y1 * sx)})
+        try:
+            page.insert_link({"kind": pymupdf.LINK_URI, "uri": uri, "from": pymupdf.Rect(x0 * sx, y0 * sx, x1 * sx, y1 * sx)})
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _set_metadata(doc: pymupdf.Document, meta: dict) -> None:
@@ -159,7 +162,10 @@ def brand_pdf(original: bytes, s: Settings, *, title: str | None = None, trust_k
         _add_cover(doc, front, width, at=0)
         _add_cover(doc, back, width, at=doc.page_count)
 
-    meta = {k: v for k, v in (doc.metadata or {}).items() if v}
+    try:
+        meta = {k: v for k, v in (doc.metadata or {}).items() if v}
+    except Exception:  # noqa: BLE001
+        meta = {}
     meta.update(
         title=title or meta.get("title") or "",
         author=s.brand_text,
@@ -170,7 +176,13 @@ def brand_pdf(original: bytes, s: Settings, *, title: str | None = None, trust_k
     _set_metadata(doc, meta)
 
     def save() -> bytes:
-        return doc.tobytes(garbage=4, deflate=True, deflate_images=True, deflate_fonts=True, clean=True)
+        try:
+            return doc.tobytes(garbage=4, deflate=True, deflate_images=True, deflate_fonts=True, clean=True)
+        except Exception:  # noqa: BLE001 - clean=True fails on malformed dictionary references
+            try:
+                return doc.tobytes(garbage=3, deflate=True, deflate_images=True, deflate_fonts=True)
+            except Exception:  # noqa: BLE001
+                return doc.tobytes()
 
     data = save()
     if len(data) > s.max_pdf_bytes:

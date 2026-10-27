@@ -59,8 +59,11 @@ _URL_LINE = re.compile(r"^\s*(https?://)?(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.(com
 def _find_matches(page: pymupdf.Page, targets: list[str]):
     """Character-level search (case-insensitive) so horizontal and rotated watermarks are both found."""
     matches = []
-    raw = page.get_text("rawdict")
-    for block in raw["blocks"]:
+    try:
+        raw = page.get_text("rawdict")
+    except Exception:
+        return []
+    for block in raw.get("blocks", []):
         if block.get("type") != 0:
             continue
         for line in block["lines"]:
@@ -439,20 +442,26 @@ def _draw_footer(page: pymupdf.Page, cx: float, cy: float, cfg: WatermarkConfig)
     tw = pymupdf.TextWriter(page.rect)
     tw.append(pymupdf.Point(badge.x0 + 13, cy + size * 0.34), cfg.new_text, font=font, fontsize=size)
     tw.write_text(page, color=_BLACK, overlay=True)
-    page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(badge.x0, badge.y0, badge.x1 + 2, badge.y1 + 2), "uri": cfg.link_url})
+    try:
+        page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(badge.x0, badge.y0, badge.x1 + 2, badge.y1 + 2), "uri": cfg.link_url})
+    except Exception:  # noqa: BLE001 - corrupted /Annots dict on page must not fail the branding
+        pass
 
 
 def _remove_text_marks(page: pymupdf.Page, matches: list[dict]) -> None:
     """Remove every text watermark (the footer is added separately, always at the bottom of the page)."""
-    for m in matches:
-        for ch in m["chars"]:
-            if ch["c"].strip():
-                page.add_redact_annot(_shrink(pymupdf.Rect(ch["bbox"])), fill=False)
-    # Remove only text: keep images and vector graphics.
     try:
-        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
-    except TypeError:  # older PyMuPDF
-        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+        for m in matches:
+            for ch in m["chars"]:
+                if ch["c"].strip():
+                    page.add_redact_annot(_shrink(pymupdf.Rect(ch["bbox"])), fill=False)
+        # Remove only text: keep images and vector graphics.
+        try:
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+        except TypeError:  # older PyMuPDF
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+    except Exception:  # noqa: BLE001 - malformed annotation dictionary in source file
+        pass
 
 
 FOOTER_STRIP = 30.0  # points added at the bottom of a page whose content reaches the edge
@@ -497,10 +506,16 @@ def replace_watermarks(doc: pymupdf.Document, cfg: WatermarkConfig, log: Callabl
                 res.replaced += cleared
                 log(f"page {page.number + 1}: slanted watermark cleared from the scan")
         # The source file's own hyperlinks to the source site (usually laid over its watermark) must not survive.
-        for link in page.get_links():
-            uri = (link.get("uri") or "").lower()
-            if link.get("kind") == pymupdf.LINK_URI and any(t.lower() in uri for t in cfg.find_texts):
-                page.delete_link(link)
+        try:
+            for link in page.get_links():
+                uri = (link.get("uri") or "").lower()
+                if link.get("kind") == pymupdf.LINK_URI and any(t.lower() in uri for t in cfg.find_texts):
+                    try:
+                        page.delete_link(link)
+                    except Exception:  # noqa: BLE001
+                        pass
+        except Exception:  # noqa: BLE001 - malformed /Annots dict in source file
+            pass
         matches = _find_matches(page, cfg.find_texts)
         if matches:
             _remove_text_marks(page, matches)

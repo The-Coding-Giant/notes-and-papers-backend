@@ -60,13 +60,14 @@ async def _flag_missing(session: AsyncSession, site: str) -> int:
                update papers p set missing_from_source = (p.source_url not in (select u from seen))
                from sources s
                where s.id = p.source_id and s.adapter = :a
-                 and p.missing_from_source is distinct from (p.source_url not in (select u from seen))
-                 and (p.brand_info is null or not (p.brand_info ? 'error'))"""
+                 and p.missing_from_source is distinct from (p.source_url not in (select u from seen))"""
         ),
         {"urls": urls, "a": site},
     )
     await session.commit()
     return res.rowcount or 0
+
+BRAND_BUDGET_SECONDS = 25 * 60  # a nightly run must finish; unfinished papers are picked up the next night
 
 
 async def run_sync(
@@ -147,7 +148,7 @@ async def run_sync(
     if brand_limit > 0:
         try:
             progress(f"branding up to {brand_limit} new PDFs")
-            b = await brand_papers(BrandOptions(limit=brand_limit), progress=progress, factory=factory)
+            b = await brand_papers(BrandOptions(limit=brand_limit, max_seconds=BRAND_BUDGET_SECONDS), progress=progress, factory=factory)
             summary["branding"] = {k: b[k] for k in ("total", "branded", "failed", "seconds") if k in b}
             failures = b.get("failures", [])
             # Source files that returned 404 or corrupted/non-PDF content are invalid source links:

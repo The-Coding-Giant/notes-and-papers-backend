@@ -50,6 +50,7 @@ class BrandOptions:
     force: bool = False
     dry_run: bool = False
     workers: int | None = None
+    max_seconds: float | None = None  # stop starting new papers after this long (the rest waits for the next run)
 
 
 @dataclass
@@ -317,6 +318,9 @@ async def brand_papers(
             if row is None:
                 queue.task_done()
                 break
+            if opts.max_seconds and time.monotonic() - started > opts.max_seconds:
+                queue.task_done()
+                continue  # out of time: leave the paper for the next run
             await one(row)
             queue.task_done()
 

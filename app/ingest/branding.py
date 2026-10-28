@@ -114,7 +114,7 @@ def _work(row: Row, s: Settings, dry_run: bool, preview_dir: Path) -> tuple[dict
         return info, res.data, None, ""
     storage = get_storage()
     storage.put(paper_key(sha), res.data, "application/pdf")
-    thumb = _thumbnail(source)  # first page of the ORIGINAL paper, not our cover
+    thumb = _thumbnail(source) if s.make_thumbnails else None  # first page of the ORIGINAL paper, not our cover
     if thumb:
         storage.put(thumb_key(sha), thumb, "image/webp")
     text = extract_mod.extract(source, allow_ocr=False).text

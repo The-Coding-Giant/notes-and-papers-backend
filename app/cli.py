@@ -312,6 +312,17 @@ async def cmd_clean_local(_) -> int:
     return 0
 
 
+async def cmd_storage_clean(args) -> int:
+    """Remove thumbnails, stray files and old versions from the bucket (see app/ingest/storage_clean.py)."""
+    from app.ingest.storage_clean import clean_storage
+
+    async with db.get_session_factory()() as s:
+        result = await clean_storage(s, dry_run=args.dry_run, drop_thumbs=args.thumbs, lifecycle=args.lifecycle)
+    for k, v in result.items():
+        print(f"{k}: {v}")
+    return 0
+
+
 async def cmd_seed(_) -> int:
     async with db.get_session_factory()() as s:
         print(await seed(s))
@@ -357,6 +368,10 @@ def main(argv: list[str] | None = None) -> int:
     sy.add_argument("--brand-limit", type=int, default=300, help="how many new PDFs to brand in this run (0 = none)")
     sy.add_argument("--cached", action="store_true", help="reuse cached listing pages instead of fetching them again")
     sy.add_argument("--job-id", help="adopt this queued daily_sync job")
+    sc = sub.add_parser("storage-clean", help="remove thumbnails, stray files and old versions from the Backblaze bucket")
+    sc.add_argument("--dry-run", action="store_true", help="show what would be removed, change nothing")
+    sc.add_argument("--thumbs", action="store_true", help="also remove the thumbnails (unused) and clear them in the database")
+    sc.add_argument("--lifecycle", action="store_true", help="set the bucket to keep only the last version of a file")
     sub.add_parser("clean-local", help="delete PDFs kept on this machine (previews); files live in Backblaze")
     lm = sub.add_parser("learn-mark", help="save a watermark picture so it is removed wherever it appears in a page")
     lm.add_argument("--pdf", required=True)
@@ -370,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging()
     handler = {
         "run": cmd_run, "seo-sync": cmd_seo_sync, "digest": cmd_digest, "weekly-report": cmd_weekly,
-        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
+        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
     }[args.cmd]
 
     async def _main() -> int:

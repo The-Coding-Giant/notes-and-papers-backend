@@ -213,7 +213,9 @@ async def _run_brand_job(job_id: uuid.UUID, body: dict) -> None:
         job.status, job.locked_at, job.attempts = RunStatus.running, datetime.now(UTC), 1
         await s.commit()
     try:
-        summary = await brand_papers(BrandOptions(site=body.get("site"), limit=body.get("limit"), force=body.get("force", False)), progress=lambda _m: None)
+        # Cap limit to 100 and enforce 2 workers on server background jobs to avoid Render 512MB RAM OOM
+        limit = min(body.get("limit") or 50, 100)
+        summary = await brand_papers(BrandOptions(site=body.get("site"), limit=limit, workers=2, force=body.get("force", False)), progress=lambda _m: None)
         status, err = (RunStatus.succeeded if not summary["failed"] else RunStatus.partial), None
         await revalidate(["catalog", "home"], ["/", "/exams", "/universities"])
     except Exception as e:  # noqa: BLE001
@@ -434,14 +436,16 @@ async def system_test(what: Literal["storage", "telegram", "drive", "revalidate"
 
 class SyncIn(BaseModel):
     site: Literal["uoronline", "rtuonline", "pyqonline", "all"] = "all"
-    brand_limit: int = Field(default=300, ge=0, le=20000)
+    brand_limit: int = Field(default=50, ge=0, le=20000)
 
 
 async def _run_sync_job(job_id: uuid.UUID, body: dict) -> None:
     from app.ingest.sync import run_sync
 
     try:
-        await run_sync(sites=None if body["site"] == "all" else [body["site"]], brand_limit=body["brand_limit"],
+        # Cap brand_limit on Render to prevent OOM
+        brand_limit = min(body.get("brand_limit", 50), 100)
+        await run_sync(sites=None if body["site"] == "all" else [body["site"]], brand_limit=brand_limit,
                        progress=lambda _m: None, job_id=job_id)
     except Exception as e:  # noqa: BLE001
         log.exception("daily_sync job failed")

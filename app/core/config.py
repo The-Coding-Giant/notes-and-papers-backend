@@ -96,7 +96,7 @@ class Settings(BaseSettings):
     cover_back_path: str = "public/Notes_and_Papers_Back.pdf"
     max_pdf_mb: int = 20  # hard limit for source and branded files
     source_host_allowlist: str = "uoronline.com,rtuonline.com,pyqonline.com"  # only these hosts are ever downloaded from
-    brand_workers: int = 4
+    brand_workers: int = 2
     # True: stored PDFs hold only the paper (about 0.5 MB smaller each); the front and back covers are added when a file is
     # served. Keeps the whole catalogue inside Backblaze's free 10 GB.
     covers_at_download: bool = True

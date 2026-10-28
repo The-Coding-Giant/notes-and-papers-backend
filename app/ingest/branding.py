@@ -13,6 +13,7 @@ exactly as it was (link to the source) and the reason is recorded in `papers.bra
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import time
@@ -81,14 +82,15 @@ def _thumbnail(source: bytes, width: int = 400) -> bytes | None:
             pix = page.get_pixmap(matrix=pymupdf.Matrix(width / page.rect.width, width / page.rect.width), alpha=False)
             out = io.BytesIO()
             Image.frombytes("RGB", (pix.width, pix.height), pix.samples).save(out, "WEBP", quality=70)
+            del pix
             return out.getvalue()
     except Exception as e:  # noqa: BLE001 - a missing thumbnail must never block a paper
         log.info("thumbnail skipped: %s", e)
         return None
 
 
-def _work(row: Row, s: Settings, dry_run: bool, preview_dir: Path) -> tuple[dict, bytes | None, bytes | None, bytes | None, str]:
-    """Blocking part (network, PDF work, storage, backups). Returns (info, branded pdf, thumbnail, source bytes, text)."""
+def _work(row: Row, s: Settings, dry_run: bool, preview_dir: Path) -> tuple[dict, bytes | None, bytes | None, str]:
+    """Blocking part (network, PDF work, storage, backups). Returns (info, branded pdf, thumbnail, text)."""
     source = download_source_pdf(row.url, s)
     time.sleep(0.3)  # be polite to the source site (we run a few of these in parallel)
     try:
@@ -109,14 +111,15 @@ def _work(row: Row, s: Settings, dry_run: bool, preview_dir: Path) -> tuple[dict
     if dry_run:
         preview_dir.mkdir(parents=True, exist_ok=True)
         (preview_dir / f"{row.slug[:120]}.pdf").write_bytes(res.data)
-        return info, res.data, None, source, ""
+        return info, res.data, None, ""
     storage = get_storage()
     storage.put(paper_key(sha), res.data, "application/pdf")
     thumb = _thumbnail(source)  # first page of the ORIGINAL paper, not our cover
     if thumb:
         storage.put(thumb_key(sha), thumb, "image/webp")
     text = extract_mod.extract(source, allow_ocr=False).text
-    return info, res.data, thumb, source, text
+    del source
+    return info, res.data, thumb, text
 
 
 def _backup(row: Row, s: Settings, data: bytes, info: dict) -> dict:
@@ -262,7 +265,7 @@ async def brand_papers(
     if not rows:
         return {"total": 0, "branded": 0, "failed": 0, "outcomes": []}
 
-    sem = asyncio.Semaphore(opts.workers or s.brand_workers)
+    workers = opts.workers or min(s.brand_workers, 2)
     outcomes: list[Outcome] = []
     done = 0
     started = time.monotonic()
@@ -270,32 +273,54 @@ async def brand_papers(
 
     async def one(row: Row) -> None:
         nonlocal done
-        async with sem:
-            try:
-                info, data, thumb, _src, text = await asyncio.to_thread(_work, row, s, opts.dry_run, preview_dir)
-                if opts.dry_run:
-                    out = Outcome(row.slug, "dry_run", info=info)
-                else:
-                    bk = await asyncio.to_thread(_backup, row, s, data, info)  # type: ignore[arg-type]
-                    info["backups"] = sorted(k for k in bk if k.endswith("id"))
-                    await _save(factory, row, info, bool(thumb), text, bk)
-                    out = Outcome(row.slug, "branded", info=info)
-            except (FetchError, BrandError) as e:
-                out = Outcome(row.slug, "failed", error=str(e))
-                if not opts.dry_run:
-                    await _mark_failed(factory, row, str(e))
-            except Exception as e:  # noqa: BLE001 - one bad paper must never stop the run
-                log.exception("branding %s failed", row.slug)
-                out = Outcome(row.slug, "failed", error=f"{type(e).__name__}: {e}")
-                if not opts.dry_run:
-                    await _mark_failed(factory, row, out.error or "")
-            outcomes.append(out)
-            done += 1
-            warn = f" [{'; '.join(out.info.get('warnings', []))}]" if out.info.get("warnings") else ""
-            mb = out.info.get("bytes", 0) / 1048576
-            progress(f"{done}/{len(rows)} {out.status:8} {row.slug[:70]}" + (f"  {mb:.2f} MB{warn}" if out.info else f"  {out.error}"))
+        data = None
+        thumb = None
+        text = ""
+        try:
+            info, data, thumb, text = await asyncio.to_thread(_work, row, s, opts.dry_run, preview_dir)
+            if opts.dry_run:
+                out = Outcome(row.slug, "dry_run", info=info)
+            else:
+                bk = await asyncio.to_thread(_backup, row, s, data, info)  # type: ignore[arg-type]
+                info["backups"] = sorted(k for k in bk if k.endswith("id"))
+                await _save(factory, row, info, bool(thumb), text, bk)
+                out = Outcome(row.slug, "branded", info=info)
+        except (FetchError, BrandError) as e:
+            out = Outcome(row.slug, "failed", error=str(e))
+            if not opts.dry_run:
+                await _mark_failed(factory, row, str(e))
+        except Exception as e:  # noqa: BLE001 - one bad paper must never stop the run
+            log.exception("branding %s failed", row.slug)
+            out = Outcome(row.slug, "failed", error=f"{type(e).__name__}: {e}")
+            if not opts.dry_run:
+                await _mark_failed(factory, row, out.error or "")
+        finally:
+            del data, thumb, text
+        outcomes.append(out)
+        done += 1
+        if done % 10 == 0:
+            gc.collect()
+        warn = f" [{'; '.join(out.info.get('warnings', []))}]" if out.info.get("warnings") else ""
+        mb = out.info.get("bytes", 0) / 1048576
+        progress(f"{done}/{len(rows)} {out.status:8} {row.slug[:70]}" + (f"  {mb:.2f} MB{warn}" if out.info else f"  {out.error}"))
 
-    await asyncio.gather(*(one(r) for r in rows))
+    queue: asyncio.Queue[Row | None] = asyncio.Queue()
+    for r in rows:
+        queue.put_nowait(r)
+    for _ in range(workers):
+        queue.put_nowait(None)
+
+    async def worker() -> None:
+        while True:
+            row = await queue.get()
+            if row is None:
+                queue.task_done()
+                break
+            await one(row)
+            queue.task_done()
+
+    await asyncio.gather(*(worker() for _ in range(workers)))
+    gc.collect()
     counts = Counter(o.status for o in outcomes)
     summary = {
         "total": len(rows), "branded": counts.get("branded", 0), "dry_run": counts.get("dry_run", 0),

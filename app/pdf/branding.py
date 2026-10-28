@@ -136,68 +136,71 @@ def brand_pdf(original: bytes, s: Settings, *, title: str | None = None, trust_k
         doc = pymupdf.open(stream=original, filetype="pdf")
     except Exception as e:  # noqa: BLE001 - PyMuPDF raises several types for broken files
         raise BrandError(f"not a readable PDF: {e}") from e
-    if doc.needs_pass and not doc.authenticate(""):
-        raise BrandError("PDF is password protected")
-    if doc.page_count == 0:
-        raise BrandError("PDF has no pages")
-    pages_before = doc.page_count
-    width = min(max(doc[0].rect.width, 400.0), 900.0)
-
-    cfg = WatermarkConfig(s.find_texts, s.brand_footer_text, s.brand_link_url, raster_fallback=s.brand_remove_any_watermark,
-                          trust_known_geometry=trust_known_geometry)
-    try:
-        wm = replace_watermarks(doc, cfg, log)
-    except Exception as e:
-        raise BrandError(f"watermark processing failed (corrupted PDF): {e}") from e
-
-    if wm.footers_added == 0 and pages_before > 0:
-        raise BrandError(f"footer missing on all {pages_before} pages")
-    warnings: list[str] = []
-    if wm.replaced == 0:
-        warnings.append("no source watermark found (footer added)")
-    elif wm.pages_missing:
-        warnings.append(f"source watermark not found on {wm.pages_missing} of {pages_before} pages (footer added)")
-    if wm.pages_extended:
-        warnings.append(f"{wm.pages_extended} page(s) got a clean strip at the bottom for the footer")
-
-    covers_inside = not s.covers_at_download
-    if covers_inside:
-        _add_cover(doc, front, width, at=0)
-        _add_cover(doc, back, width, at=doc.page_count)
 
     try:
-        meta = {k: v for k, v in (doc.metadata or {}).items() if v}
-    except Exception:  # noqa: BLE001
-        meta = {}
-    meta.update(
-        title=title or meta.get("title") or "",
-        author=s.brand_text,
-        creator=s.brand_text,
-        producer=s.brand_text,
-        subject=f"Previous year question paper, {s.brand_text}",
-    )
-    _set_metadata(doc, meta)
+        if doc.needs_pass and not doc.authenticate(""):
+            raise BrandError("PDF is password protected")
+        if doc.page_count == 0:
+            raise BrandError("PDF has no pages")
+        pages_before = doc.page_count
+        width = min(max(doc[0].rect.width, 400.0), 900.0)
 
-    def save() -> bytes:
+        cfg = WatermarkConfig(s.find_texts, s.brand_footer_text, s.brand_link_url, raster_fallback=s.brand_remove_any_watermark,
+                              trust_known_geometry=trust_known_geometry)
         try:
-            return doc.tobytes(garbage=4, deflate=True, deflate_images=True, deflate_fonts=True, clean=True)
-        except Exception:  # noqa: BLE001 - clean=True fails on malformed dictionary references
+            wm = replace_watermarks(doc, cfg, log)
+        except Exception as e:
+            raise BrandError(f"watermark processing failed (corrupted PDF): {e}") from e
+
+        if wm.footers_added == 0 and pages_before > 0:
+            raise BrandError(f"footer missing on all {pages_before} pages")
+        warnings: list[str] = []
+        if wm.replaced == 0:
+            warnings.append("no source watermark found (footer added)")
+        elif wm.pages_missing:
+            warnings.append(f"source watermark not found on {wm.pages_missing} of {pages_before} pages (footer added)")
+        if wm.pages_extended:
+            warnings.append(f"{wm.pages_extended} page(s) got a clean strip at the bottom for the footer")
+
+        covers_inside = not s.covers_at_download
+        if covers_inside:
+            _add_cover(doc, front, width, at=0)
+            _add_cover(doc, back, width, at=doc.page_count)
+
+        try:
+            meta = {k: v for k, v in (doc.metadata or {}).items() if v}
+        except Exception:  # noqa: BLE001
+            meta = {}
+        meta.update(
+            title=title or meta.get("title") or "",
+            author=s.brand_text,
+            creator=s.brand_text,
+            producer=s.brand_text,
+            subject=f"Previous year question paper, {s.brand_text}",
+        )
+        _set_metadata(doc, meta)
+
+        def save() -> bytes:
             try:
-                return doc.tobytes(garbage=3, deflate=True, deflate_images=True, deflate_fonts=True)
-            except Exception:  # noqa: BLE001
-                return doc.tobytes()
+                return doc.tobytes(garbage=4, deflate=True, deflate_images=True, deflate_fonts=True, clean=True)
+            except Exception:  # noqa: BLE001 - clean=True fails on malformed dictionary references
+                try:
+                    return doc.tobytes(garbage=3, deflate=True, deflate_images=True, deflate_fonts=True)
+                except Exception:  # noqa: BLE001
+                    return doc.tobytes()
 
-    data = save()
-    if len(data) > s.max_pdf_bytes:
-        # Too big: downsample the scans a little and try again.
-        try:
-            doc.rewrite_images(dpi_threshold=170, dpi_target=130, quality=70)
-            data = save()
-            warnings.append("images were compressed to fit the size limit")
-        except Exception as e:  # noqa: BLE001
-            warnings.append(f"could not compress images: {e}")
-    pages_after = doc.page_count
-    doc.close()
+        data = save()
+        if len(data) > s.max_pdf_bytes:
+            # Too big: downsample the scans a little and try again.
+            try:
+                doc.rewrite_images(dpi_threshold=170, dpi_target=130, quality=70)
+                data = save()
+                warnings.append("images were compressed to fit the size limit")
+            except Exception as e:  # noqa: BLE001
+                warnings.append(f"could not compress images: {e}")
+        pages_after = doc.page_count
+    finally:
+        doc.close()
     if len(data) > s.max_pdf_bytes:
         raise BrandError(f"branded file is {len(data) / 1048576:.1f} MB, limit is {s.max_pdf_mb} MB")
 

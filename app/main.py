@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.core import errors
+from app.core.cache import PublicCacheMiddleware
 from app.core.config import get_settings
 from app.core.logging import RequestContextMiddleware, setup_logging
 from app.db import session as db
@@ -62,6 +63,7 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(PublicCacheMiddleware, api_prefix=API_PREFIX)  # outermost: a cache hit skips everything else
 
     # Health checks for uptime monitors. HEAD is answered too, because UptimeRobot's free plan sends HEAD by default.
     @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)

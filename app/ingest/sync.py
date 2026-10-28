@@ -146,7 +146,7 @@ async def run_sync(
     if brand_limit > 0:
         try:
             progress(f"branding up to {brand_limit} new PDFs")
-            b = await brand_papers(BrandOptions(limit=brand_limit), progress=lambda _m: None, factory=factory)
+            b = await brand_papers(BrandOptions(limit=brand_limit), progress=progress, factory=factory)
             summary["branding"] = {k: b[k] for k in ("total", "branded", "failed", "seconds") if k in b}
             failures = b.get("failures", [])
             # Source files that returned 404 or corrupted/non-PDF content are invalid source links:

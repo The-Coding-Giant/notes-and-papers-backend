@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import ROOT, Settings, get_settings
@@ -235,6 +235,7 @@ async def select_rows(session: AsyncSession, o: BrandOptions) -> list[Row]:
     )
     if not o.force:
         stmt = stmt.where(Paper.branded_at.is_(None))
+        stmt = stmt.where(or_(Paper.brand_info.is_(None), not_(Paper.brand_info.has_key("error"))))
     if not o.slug:  # a source file that returned 404 is not retried every night (it is flagged for review instead)
         stmt = stmt.where(Paper.missing_from_source.is_(False))
     if o.site:

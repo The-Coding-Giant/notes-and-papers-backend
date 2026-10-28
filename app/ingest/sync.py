@@ -60,7 +60,8 @@ async def _flag_missing(session: AsyncSession, site: str) -> int:
                update papers p set missing_from_source = (p.source_url not in (select u from seen))
                from sources s
                where s.id = p.source_id and s.adapter = :a
-                 and p.missing_from_source is distinct from (p.source_url not in (select u from seen))"""
+                 and p.missing_from_source is distinct from (p.source_url not in (select u from seen))
+                 and (p.brand_info is null or not (p.brand_info ? 'error'))"""
         ),
         {"urls": urls, "a": site},
     )

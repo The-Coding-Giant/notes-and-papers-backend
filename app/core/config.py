@@ -91,11 +91,11 @@ class Settings(BaseSettings):
     # Remove EVERY website-address watermark found on a scanned page (any site), not only the ones in BRAND_FIND_TEXT.
     # Needs the rapidocr-onnxruntime package to read the text; without it only the uoronline mark is removed.
     brand_remove_any_watermark: bool = True
-    brand_find_text: str = "uoronline.com,rtuonline.com,pyqonline.com"  # watermark text(s) to look for, comma separated
+    brand_find_text: str = "uoronline.com,rtuonline.com,pyqonline.com,rajasthanboard.com"  # watermark text(s) to look for, comma separated
     cover_front_path: str = "public/Notes_and_Papers_Front.pdf"
     cover_back_path: str = "public/Notes_and_Papers_Back.pdf"
     max_pdf_mb: int = 20  # hard limit for source and branded files
-    source_host_allowlist: str = "uoronline.com,rtuonline.com,pyqonline.com"  # only these hosts are ever downloaded from
+    source_host_allowlist: str = "uoronline.com,rtuonline.com,pyqonline.com,rajasthanboard.com"  # only these hosts are ever downloaded from
     brand_workers: int = 2
     # Thumbnails are not shown anywhere (the bucket is private) and double the number of stored files: off.
     make_thumbnails: bool = False

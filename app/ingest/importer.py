@@ -313,10 +313,51 @@ async def import_pyqonline(s: AsyncSession, entities: list[dict], resources: lis
     return {"exams": len(exams), "papers": len(ids), "listings": len(listings)}
 
 
+async def import_rajasthanboard(s: AsyncSession, entities: list[dict], resources: list[dict]) -> dict[str, int]:
+    src = await _source(s, "rajasthanboard")
+    ex = (await s.execute(select(Exam).where(Exam.slug == "uni-rajasthanboard"))).scalar_one_or_none()
+    if ex is None:
+        ex = Exam(
+            slug="uni-rajasthanboard",
+            name="RBSE (Rajasthan Board of Secondary Education)",
+            kind="board",
+            source_url="https://www.rajasthanboard.com/",
+        )
+        s.add(ex)
+        await s.flush()
+    else:
+        ex.name = "RBSE (Rajasthan Board of Secondary Education)"
+        ex.kind = "board"
+        ex.source_url = "https://www.rajasthanboard.com/"
+
+    by_key = {r["source_key"]: r for r in resources}
+    rows = []
+    for r in resources:
+        row = _paper_row(r)
+        p = r["placements"][0]
+        row.update(exam_id=ex.id, section=p["section"])
+        rows.append(row)
+    ids = await _upsert_papers(s, src, rows)
+
+    listings = []
+    for r in by_key.values():
+        pid = ids[r["page_url"] or r["pdf_url"]]
+        seen = set()
+        for p in r["placements"]:
+            if (p["entity_slug"], p["section"]) in seen:
+                continue
+            seen.add((p["entity_slug"], p["section"]))
+            listings.append({"paper_id": pid, "exam_id": ex.id, "section": p["section"], "position": p["position"]})
+    await _write_listings(s, set(ids.values()), listings)
+    return {"exams": 1, "papers": len(ids), "listings": len(listings)}
+
+
 async def import_site(s: AsyncSession, site: str) -> dict[str, int]:
     entities, resources = read_site(site)
     if site in UNIVERSITIES:
         stats = await import_courses_site(s, site, entities, resources)
+    elif site == "rajasthanboard":
+        stats = await import_rajasthanboard(s, entities, resources)
     else:
         stats = await import_pyqonline(s, entities, resources)
     await s.commit()

@@ -125,7 +125,7 @@ async def _reap_stale_jobs(session: AsyncSession) -> None:
 
 
 class ImportIn(BaseModel):
-    site: Literal["uoronline", "rtuonline", "pyqonline", "all"] = "all"
+    site: Literal["uoronline", "rtuonline", "pyqonline", "rajasthanboard", "all"] = "all"
     refresh: bool = False
 
 
@@ -199,7 +199,7 @@ BRAND_JOB = "brand_papers"
 
 
 class BrandIn(BaseModel):
-    site: Literal["uoronline", "rtuonline", "pyqonline"] | None = None
+    site: Literal["uoronline", "rtuonline", "pyqonline", "rajasthanboard"] | None = None
     limit: int | None = Field(default=200, ge=1, le=20000)
     force: bool = False
 

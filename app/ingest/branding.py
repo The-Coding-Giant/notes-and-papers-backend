@@ -36,7 +36,7 @@ from app.services import backups
 from app.services.storage import get_storage, paper_key, sha256_hex, thumb_key
 
 log = logging.getLogger(__name__)
-RASTER_FALLBACK_SOURCES = {"uoronline"}  # their mark is recognised by size alone; every other source needs the text to read as a web address
+RASTER_FALLBACK_SOURCES = {"uoronline", "rajasthanboard"}  # their mark is recognised by size alone; every other source needs the text to read as a web address
 
 
 @dataclass

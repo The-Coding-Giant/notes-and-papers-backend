@@ -5,12 +5,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.scrape import pyqonline, rtuonline, uoronline
+from app.scrape import pyqonline, rajasthanboard, rtuonline, uoronline
 from app.scrape.http import Fetcher
 from app.scrape.output import write_site
 
 log = logging.getLogger(__name__)
-SITES = {"uoronline": uoronline, "rtuonline": rtuonline, "pyqonline": pyqonline}
+SITES = {
+    "uoronline": uoronline,
+    "rtuonline": rtuonline,
+    "pyqonline": pyqonline,
+    "rajasthanboard": rajasthanboard,
+}
 
 
 def scrape_site(

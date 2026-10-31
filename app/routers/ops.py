@@ -435,7 +435,7 @@ async def system_test(what: Literal["storage", "telegram", "drive", "revalidate"
 # ---------------------------------------------------------------------------------------- daily sync (admin)
 
 class SyncIn(BaseModel):
-    site: Literal["uoronline", "rtuonline", "pyqonline", "all"] = "all"
+    site: Literal["uoronline", "rtuonline", "rajasthanboard", "pyqonline", "all"] = "all"
     brand_limit: int = Field(default=50, ge=0, le=20000)
 
 

@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       site:
-        description: "rajasthanboard, uoronline, rtuonline, pyqonline or all"
+        description: "all (RBSE, UNIRAJ & RTU Kota; pyqonline is blocked from all), or explicitly rajasthanboard, uoronline, rtuonline, pyqonline"
         default: "all"
       brand_limit:
         description: "How many new PDFs to brand in this run (0 = none)"

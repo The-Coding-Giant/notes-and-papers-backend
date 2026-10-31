@@ -67,7 +67,10 @@ async def _flag_missing(session: AsyncSession, site: str) -> int:
     await session.commit()
     return res.rowcount or 0
 
-BRAND_BUDGET_SECONDS = 25 * 60  # a nightly run must finish; unfinished papers are picked up the next night
+BRAND_BUDGET_SECONDS = 25 * 60
+
+# Default sites in daily sync: pyqonline is blocked from 'all' and cron until explicitly started from admin
+DEFAULT_SYNC_SITES = ['rajasthanboard', 'uoronline', 'rtuonline']  # a nightly run must finish; unfinished papers are picked up the next night
 
 
 async def run_sync(
@@ -81,7 +84,8 @@ async def run_sync(
 ) -> dict:
     s = get_settings()
     factory = factory or get_session_factory()
-    sites = sites or list(SITES)
+    if not sites or sites == ['all'] or 'all' in sites:
+        sites = list(DEFAULT_SYNC_SITES)
     started = datetime.now(UTC)
     t0 = time.monotonic()
     summary: dict = {"started_at": started.isoformat(timespec="seconds"), "sites": {}, "problems": []}

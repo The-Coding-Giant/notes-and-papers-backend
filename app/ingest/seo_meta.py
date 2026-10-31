@@ -22,8 +22,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 log = logging.getLogger(__name__)
-MAX_TITLE = 58  # a search result shows about 60 characters; stay under it so the important words are never cut
-MAX_DESC = 155
+MAX_TITLE = 68  # a search result shows about 60 characters; stay under it so the important words are never cut
+MAX_DESC = 160
 KIND = {
     "question_paper": "Question Paper", "solution": "Solution", "syllabus": "Syllabus", "notes": "Notes",
     "mock_test": "Mock Test", "answer_key": "Answer Key",

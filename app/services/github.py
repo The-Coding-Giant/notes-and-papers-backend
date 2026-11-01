@@ -30,7 +30,7 @@ async def dispatch_crawl(source_id: str, run_id: str, force: bool = False, ref: 
         raise DispatchError(f"GitHub returned {r.status_code}: {r.text[:200]}")
 
 
-async def dispatch_sync(site: str = "all", brand_limit: int = 1500, job_id: str | None = None, ref: str = "main") -> None:
+async def dispatch_sync(site: str = "all", brand_limit: int = 150, job_id: str | None = None, ref: str = "main") -> None:
     """Dispatch the daily-sync.yml cron workflow directly on GitHub Actions."""
     s = get_settings()
     if not (s.github_repo and s.github_token_dispatch):
@@ -51,4 +51,3 @@ async def dispatch_sync(site: str = "all", brand_limit: int = 1500, job_id: str 
         )
     if r.status_code != 204:
         raise DispatchError(f"GitHub returned {r.status_code}: {r.text[:200]}")
-

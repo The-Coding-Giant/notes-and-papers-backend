@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from app.scrape.http import Fetcher
 from app.scrape.listing import host_key, parse_listing
 from app.scrape.model import Entity, Placement, Resource
-from app.scrape.text import clean_link_text, slugify, smart_title
+from app.scrape.text import slugify, smart_title
 
 log = logging.getLogger(__name__)
 

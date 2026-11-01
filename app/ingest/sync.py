@@ -32,7 +32,7 @@ from app.db.session import get_session_factory
 from app.ingest.branding import BrandOptions, brand_papers
 from app.ingest.importer import import_site
 from app.scrape.output import read_site
-from app.scrape.runner import SITES, scrape_site
+from app.scrape.runner import scrape_site
 from app.services import notify
 from app.services.revalidate import indexnow, revalidate
 

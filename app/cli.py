@@ -365,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     sm.add_argument("--force", action="store_true", help="rebuild all, overwriting edited metadata")
     sy = sub.add_parser("sync", help="the daily job: scrape, import, flag missing, SEO metadata, brand a batch, refresh the website")
     sy.add_argument("site", choices=["uoronline", "rtuonline", "pyqonline", "rajasthanboard", "all"], nargs="?", default="all")
-    sy.add_argument("--brand-limit", type=int, default=300, help="how many new PDFs to brand in this run (0 = none)")
+    sy.add_argument("--brand-limit", type=int, default=150, help="how many new PDFs to brand in this run (0 = none)")
     sy.add_argument("--cached", action="store_true", help="reuse cached listing pages instead of fetching them again")
     sy.add_argument("--job-id", help="adopt this queued daily_sync job")
     sc = sub.add_parser("storage-clean", help="remove thumbnails, stray files and old versions from the Backblaze bucket")

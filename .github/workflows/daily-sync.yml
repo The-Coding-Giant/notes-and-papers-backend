@@ -1,11 +1,8 @@
 name: Daily sync
 
-# Every night: look at uoronline.com, rtuonline.com and pyqonline.com, add new papers, brand + store a batch of new PDFs in Backblaze B2 (and back them up to Telegram),
+# Every night: look at rajasthanboard.com, uoronline.com and rtuonline.com, add new papers, brand + store a batch of new PDFs in Backblaze B2 (and back them up to Telegram),
 # write SEO metadata, refresh the website, ping search engines. Same code as `python -m app.cli sync`.
 # Secrets use the same names as the API's environment variables. DATABASE_URL must be Supabase's Session pooler string (port 5432): GitHub runners have no IPv6, so the "Direct" string cannot connect.
-# The free plan has 2,000 Actions minutes a month; the monthly allowance is used up until Nov 01, 2026, so scheduled runs
-# do nothing before that date (the `if:` on the job). A night takes about 10-35 minutes: branding stops after 25 minutes
-# and the rest of the papers wait for the next night.
 on:
   schedule:
     - cron: "0 21 * * *"   # 21:00 UTC = 02:30 IST. Scheduled runs can start 5-30 min late: never depend on exact timing.
@@ -16,7 +13,7 @@ on:
         default: "all"
       brand_limit:
         description: "How many new PDFs to brand in this run (0 = none)"
-        default: "300"
+        default: "150"
       job_id:
         description: "Optional existing Job UUID to adopt"
         default: ""
@@ -29,7 +26,7 @@ jobs:
   sync:
     # Daily schedule runs every night starting Nov 01, 2026
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       ENVIRONMENT: production
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -50,7 +47,7 @@ jobs:
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
       ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
       BRAND_LINK_URL: ${{ secrets.BRAND_LINK_URL }}
-      BRAND_WORKERS: "6"
+      BRAND_WORKERS: "4"
       GOOGLE_SC_CREDENTIALS_JSON: ${{ secrets.GOOGLE_SC_CREDENTIALS_JSON }}
       GOOGLE_SC_SITE_URL: ${{ secrets.GOOGLE_SC_SITE_URL }}
     steps:
@@ -72,7 +69,7 @@ jobs:
         run: alembic upgrade head
       - name: Sync
         run: |
-          CMD="python -m app.cli sync \"${{ github.event.inputs.site || 'all' }}\" --brand-limit \"${{ github.event.inputs.brand_limit || '300' }}\""
+          CMD="python -m app.cli sync \"${{ github.event.inputs.site || 'all' }}\" --brand-limit \"${{ github.event.inputs.brand_limit || '150' }}\""
           if [ -n "${{ github.event.inputs.job_id }}" ]; then
             CMD="$CMD --job-id \"${{ github.event.inputs.job_id }}\""
           fi

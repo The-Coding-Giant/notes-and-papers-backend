@@ -267,7 +267,7 @@ async def brand_papers(
     if not rows:
         return {"total": 0, "branded": 0, "failed": 0, "outcomes": []}
 
-    workers = opts.workers or min(s.brand_workers, 2)
+    workers = opts.workers or min(s.brand_workers, 4)
     outcomes: list[Outcome] = []
     done = 0
     started = time.monotonic()

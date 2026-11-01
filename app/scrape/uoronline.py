@@ -8,6 +8,7 @@ links to /papers/<slug>.html. Every paper page wraps /papers/<slug>.pdf, so the 
 from __future__ import annotations
 
 import logging
+import re
 from urllib.parse import urljoin, urlsplit
 
 from app.scrape.family import parse_section, scrape_family  # noqa: F401 - parse_section is re-exported
@@ -27,23 +28,34 @@ COURSE_NAMES = {
     "ma": "MA", "mba": "MBA", "mca": "MCA", "mcom": "MCom", "me": "ME", "mfac": "MFAC", "mhrm": "MHRM", "mped": "M.P.Ed",
     "mphil": "M.Phil", "msc": "MSc", "mta": "MTA", "phd": "PhD",
 }
+_COURSE_PAGE = re.compile(r"^/([a-z0-9-]+)\.html$")
+NOT_COURSES = {"index", "contact", "about", "privacy", "terms", "disclaimer", "sitemap", "papers-send"}
+
+
 def discover_courses(fetcher: Fetcher) -> list[tuple[str, str]]:
-    """[(slug, page_url)] from the "SELECT COURSE" buttons on the home page. BSc lives at the root URL."""
+    """[(slug, page_url)] from the home page. BSc lives at the root URL."""
     html = fetcher.get(BASE)
     if html is None:
         raise RuntimeError("uoronline home page not found")
     listing = parse_listing(html, BASE)
     out: dict[str, str] = {}
     for link in listing.links:
-        if not link.in_button:
+        p = urlsplit(link.href)
+        if p.netloc and not p.netloc.endswith("uoronline.com"):
             continue
-        path = urlsplit(link.href).path
-        name = link.text.strip()
+        path = p.path
         if path in ("", "/"):
-            out["bsc"] = BASE
-        elif path.endswith(".html") and path.count("/") == 1:
-            out[path.strip("/").removesuffix(".html")] = urljoin(BASE, path)
-        del name
+            if "b.sc" in link.text.lower() or "bsc" in link.text.lower():
+                out["bsc"] = BASE
+            continue
+        m = _COURSE_PAGE.match(path)
+        if not m:
+            continue
+        stem = m.group(1).removesuffix("-question-papers")
+        if stem in NOT_COURSES or stem.startswith("papers/"):
+            continue
+        if stem in COURSE_NAMES or len(stem) <= 12:
+            out[stem] = urljoin(BASE, path)
     return sorted(out.items())
 
 

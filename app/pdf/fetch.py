@@ -9,7 +9,7 @@ import httpx
 
 from app.core.config import Settings
 
-ATTEMPTS = 4  # a source site sometimes drops a fresh TLS connection; a short wait and a retry fixes it
+ATTEMPTS = 2  # a source site sometimes drops a fresh TLS connection; a short wait and a retry fixes it
 MIN_BYTES = 2048  # smaller than this is an error page or an empty file, never a paper
 
 
@@ -22,7 +22,7 @@ def host_allowed(url: str, allowed: list[str]) -> bool:
     return any(host == h or host.endswith("." + h) for h in allowed)
 
 
-def download_source_pdf(url: str, s: Settings, timeout: float = 60.0) -> bytes:
+def download_source_pdf(url: str, s: Settings, timeout: float = 25.0) -> bytes:
     if not host_allowed(url, s.allowed_hosts):
         raise FetchError(f"host not allowed: {urlsplit(url).hostname}")
     headers = {"User-Agent": s.user_agent, "Accept": "application/pdf,*/*"}

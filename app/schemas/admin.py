@@ -6,9 +6,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-RightsT = Literal["owned", "permitted", "link_only", "unknown"]
-StatusT = Literal["pending_review", "published", "unpublished", "rejected"]
-KindT = Literal["question_paper", "solution", "syllabus", "notes"]
+RightsT = Literal["owned", "permitted", "link_only", "unknown"] | str
+StatusT = Literal["pending_review", "published", "unpublished", "rejected"] | str
+KindT = str
 
 
 class AdminPaper(BaseModel):

@@ -107,14 +107,18 @@ def _paper_select() -> Select:
 def _to_admin_paper(row, *, preview_url: str | None = None, excerpt: bool = False) -> A.AdminPaper:
     p, course_name, term_slug, subject_name, source_name = row
     return A.AdminPaper(
-        id=p.id, slug=p.slug, title=p.title, status=p.status.value,
+        id=p.id, slug=p.slug, title=p.title,
+        status=p.status.value if hasattr(p.status, "value") else str(p.status or "unpublished"),
         confidence=float(p.confidence) if p.confidence is not None else None,
-        year=p.year, session=p.session, paper_code=p.paper_code, kind=p.kind, course_id=p.course_id,
+        year=p.year, session=p.session, paper_code=p.paper_code,
+        kind=str(p.kind) if p.kind else "question_paper",
+        course_id=p.course_id,
         course_name=course_name, term_id=p.term_id, term_slug=term_slug, subject_id=p.subject_id,
         subject_name=subject_name, source_id=p.source_id, source_name=source_name, source_url=p.source_url,
         original_pdf_url=p.original_pdf_url, has_file=p.file_id is not None, preview_url=preview_url,
-        rights_status=p.rights_status.value, missing_from_source=bool(p.missing_from_source),
-        download_count=p.download_count, meta_title=p.meta_title, meta_description=p.meta_description,
+        rights_status=p.rights_status.value if hasattr(p.rights_status, "value") else str(p.rights_status or "unknown"),
+        missing_from_source=bool(p.missing_from_source),
+        download_count=p.download_count or 0, meta_title=p.meta_title, meta_description=p.meta_description,
         content_excerpt=(p.content_text or "")[:1500] if excerpt else None,
         created_at=p.created_at, updated_at=p.updated_at, published_at=p.published_at,
     )
@@ -144,6 +148,7 @@ async def _preview(paper: Paper, session: AsyncSession) -> str | None:
 
 
 @router.get("/review-queue", response_model=Paginated[A.AdminPaper], dependencies=staff)
+@router.get("/review", response_model=Paginated[A.AdminPaper], dependencies=staff, include_in_schema=False)
 async def review_queue(
     page: int = Query(default=1, ge=1),
     size: int = Query(default=20, ge=1, le=100),

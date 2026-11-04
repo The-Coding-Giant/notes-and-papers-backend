@@ -17,7 +17,6 @@ from app.core.ratelimit import rate_limit
 from app.core.text import slugify
 from app.db.models import (
     Bookmark,
-    Download,
     File,
     Note,
     Paper,
@@ -32,7 +31,7 @@ from app.db.session import get_session
 from app.pipeline import extract as extract_mod
 from app.schemas import me as M
 from app.schemas.public import Paginated, PaperSummary
-from app.services.queries import SUMMARY_COLUMNS, published_papers, to_summary
+from app.services.queries import published_papers, to_summary
 from app.services.storage import LocalStorage, get_storage, paper_key, sha256_hex
 
 router = APIRouter()
@@ -122,24 +121,6 @@ async def remove_bookmark(
         await session.execute(delete(Bookmark).where(Bookmark.user_id == user.id, Bookmark.paper_id == paper_id))
         await session.commit()
     return Response(status_code=204)
-
-
-@router.get("/me/downloads", response_model=Paginated[M.DownloadItem])
-async def list_downloads(
-    page: int = Query(default=1, ge=1),
-    size: int = Query(default=20, ge=1, le=100),
-    user: CurrentUser = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
-):
-    base = published_papers(Download.created_at.label("downloaded_at"), *SUMMARY_COLUMNS).join(
-        Download, Download.paper_id == Paper.id
-    ).where(Download.user_id == user.id)
-    total = (await session.execute(select(func.count()).select_from(base.order_by(None).subquery()))).scalar_one()
-    rows = (
-        await session.execute(base.order_by(Download.created_at.desc()).limit(size).offset((page - 1) * size))
-    ).all()
-    items = [M.DownloadItem(paper=to_summary(r), downloaded_at=r._mapping["downloaded_at"]) for r in rows]
-    return Paginated[M.DownloadItem](items=items, total=total, page=page, size=size)
 
 
 # ---------------------------------------------------------------------------------------- uploads

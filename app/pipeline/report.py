@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
     CrawlRun,
-    Download,
+    Event,
     Paper,
     PaperStatus,
     Report,
@@ -89,12 +89,13 @@ async def build_weekly_report(session: AsyncSession) -> tuple[str, str]:
                    func.count().filter(SeoPage.indexed.is_(True)), func.count())
         )
     ).one()
-    downloads = (await session.execute(select(func.count()).where(Download.created_at >= since))).scalar_one()
+    sent = (Event.type == "download_success", Event.created_at >= since)
+    downloads = (await session.execute(select(func.count()).where(*sent))).scalar_one()
     searches = (await session.execute(select(func.count()).where(SearchLog.created_at >= since))).scalar_one()
     top_papers = (
         await session.execute(
-            select(Paper.title, func.count(Download.id)).join(Download, Download.paper_id == Paper.id)
-            .where(Download.created_at >= since).group_by(Paper.id).order_by(func.count(Download.id).desc()).limit(5)
+            select(Paper.title, func.count(Event.id)).join(Event, Event.paper_id == Paper.id)
+            .where(*sent).group_by(Paper.id).order_by(func.count(Event.id).desc()).limit(5)
         )
     ).all()
     losing = (

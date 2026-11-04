@@ -16,11 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.deps import CurrentUser, get_optional_user, get_token_user
 from app.core.errors import ApiError
-from app.core.ratelimit import ip_hash, rate_limit
+from app.core.ratelimit import rate_limit
 from app.core.security import TokenUser
 from app.db.models import (
     Course,
-    Download,
     Event,
     Exam,
     File,
@@ -419,7 +418,7 @@ async def download_paper(
         ttl=300 if inline else get_settings().download_url_ttl_seconds,
     )
     if not inline:  # in-page preview is a view, not a download; counted after the file is on its way
-        background.add_task(_record_download, paper_id, slug, user.id if user else None, ip_hash(request))
+        background.add_task(_record_download, paper_id, slug)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -438,11 +437,12 @@ FILE_LOOKUP_SECONDS = 30
 _file_lookup: dict[str, tuple[float, object, str, _StoredFile | None]] = {}
 
 
-async def _record_download(paper_id, slug: str, user_id, ip: str | None) -> None:
+async def _record_download(paper_id, slug: str) -> None:
+    """Counts a download. Nothing about who downloaded it is stored: a visitor's own list of downloaded papers lives in
+    their browser, not in our database."""
     try:
         async with get_session_factory()() as session:
-            session.add(Event(type="download_success", paper_id=paper_id, user_id=user_id, path=f"/papers/{slug}"))
-            session.add(Download(user_id=user_id, paper_id=paper_id, ip_hash=ip))
+            session.add(Event(type="download_success", paper_id=paper_id, path=f"/papers/{slug}"))
             await session.execute(update(Paper).where(Paper.id == paper_id).values(download_count=Paper.download_count + 1))
             await session.commit()
     except Exception:  # noqa: BLE001 - a lost counter must never fail a download

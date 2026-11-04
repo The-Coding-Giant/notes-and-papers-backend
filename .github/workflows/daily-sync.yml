@@ -26,7 +26,7 @@ jobs:
   sync:
     # Daily schedule runs every night starting Nov 01, 2026
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 240
     env:
       ENVIRONMENT: production
       DATABASE_URL: ${{ secrets.DATABASE_URL }}

@@ -14,7 +14,7 @@ from typing import Any, Literal
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, UploadFile
 from fastapi import File as FormFile
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, String, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -869,17 +869,45 @@ async def seo_issues(session: AsyncSession = Depends(get_session)):
 
 @router.get("/users", response_model=Paginated[A.UserOut], dependencies=admin_only)
 async def list_users(
-    role: UserRole | None = None, page: int = Query(default=1, ge=1), size: int = Query(default=50, ge=1, le=200),
+    role: UserRole | None = None, q: str | None = Query(default=None, max_length=120),
+    page: int = Query(default=1, ge=1), size: int = Query(default=50, ge=1, le=200),
     session: AsyncSession = Depends(get_session),
 ):
-    q = select(Profile)
+    stmt = select(Profile)
     if role:
-        q = q.where(Profile.role == role)
-    total = (await session.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
+        stmt = stmt.where(Profile.role == role)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Profile.display_name.ilike(like),
+                Profile.email.ilike(like),
+                Profile.college.ilike(like),
+                cast(Profile.id, String).ilike(like),
+            )
+        )
+    total = (await session.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     off, lim = _page(page, size)
-    rows = (await session.execute(q.order_by(Profile.created_at.desc()).limit(lim).offset(off))).scalars().all()
-    items = [A.UserOut(id=u.id, display_name=u.display_name, role=u.role.value, is_banned=bool(u.is_banned), created_at=u.created_at) for u in rows]
+    rows = (await session.execute(stmt.order_by(Profile.created_at.desc()).limit(lim).offset(off))).scalars().all()
+    items = [
+        A.UserOut(id=u.id, display_name=u.display_name, email=u.email, role=u.role.value, is_banned=bool(u.is_banned), created_at=u.created_at)
+        for u in rows
+    ]
     return Paginated[A.UserOut](items=items, total=total, page=page, size=size)
+
+
+@router.get("/users/{user_id}", response_model=A.UserDetail, dependencies=admin_only)
+async def get_user(user_id: uuid.UUID, session: AsyncSession = Depends(get_session)):
+    u = await session.get(Profile, user_id)
+    if u is None:
+        raise ApiError(404, "User not found")
+    bookmarks = (await session.execute(select(func.count()).select_from(Bookmark).where(Bookmark.user_id == user_id))).scalar_one()
+    notes = (await session.execute(select(func.count()).select_from(Note).where(Note.author_id == user_id))).scalar_one()
+    return A.UserDetail(
+        id=u.id, display_name=u.display_name, email=u.email, role=u.role.value, is_banned=bool(u.is_banned),
+        created_at=u.created_at, avatar=u.avatar, phone=u.phone, college=u.college, state=u.state, city=u.city,
+        course=u.course, bookmark_count=bookmarks, note_count=notes,
+    )
 
 
 @router.patch("/users/{user_id}", response_model=A.UserOut)
@@ -899,7 +927,7 @@ async def patch_user(user_id: uuid.UUID, body: A.UserPatch, actor: CurrentUser =
     if diff:
         await audit(session, actor, "user.update", "user", u.id, diff)
     await session.commit()
-    return A.UserOut(id=u.id, display_name=u.display_name, role=u.role.value, is_banned=bool(u.is_banned), created_at=u.created_at)
+    return A.UserOut(id=u.id, display_name=u.display_name, email=u.email, role=u.role.value, is_banned=bool(u.is_banned), created_at=u.created_at)
 
 
 @router.get("/settings", dependencies=admin_only)

@@ -159,9 +159,23 @@ class ReportPatch(BaseModel):
 class UserOut(BaseModel):
     id: uuid.UUID
     display_name: str | None
+    email: str | None = None
     role: Literal["user", "moderator", "admin"]
     is_banned: bool
     created_at: datetime
+
+
+class UserDetail(UserOut):
+    """Everything on a user's profile (never the password), plus a couple of counts."""
+
+    avatar: str | None = None
+    phone: str | None = None
+    college: str | None = None
+    state: str | None = None
+    city: str | None = None
+    course: str | None = None
+    bookmark_count: int = 0
+    note_count: int = 0
 
 
 class UserPatch(BaseModel):

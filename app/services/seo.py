@@ -110,9 +110,11 @@ async def refresh_page_issues(session: AsyncSession) -> int:
         rows.append({"url": f"{base}/exams/{e}", "page_type": "exam", "issues": [], "last_checked": now})
 
     await _upsert_pages(session, rows)
-    # Forget rows of single-paper subject pages recorded by earlier runs.
+    # Forget rows of single-paper subject pages recorded by earlier runs, and any flagged row this run did not check: its page
+    # no longer exists (unpublished, renamed). Only rows with issues are removed, so Search Console data on other rows stays.
     for i in range(0, len(single_paper_urls), BATCH):
         await session.execute(delete(SeoPage).where(SeoPage.page_type == "subject", SeoPage.url.in_(single_paper_urls[i : i + BATCH])))
+    await session.execute(delete(SeoPage).where(SeoPage.last_checked < now, func.cardinality(SeoPage.issues) > 0))
     await session.commit()
     return len(rows)
 

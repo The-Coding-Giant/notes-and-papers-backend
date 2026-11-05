@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import ROOT, Settings, get_settings
 from app.db.models import Exam, File, Paper, PaperStatus, RightsStatus, Source
+from app.db.session import get_session_factory
 from app.ingest.failures import (
     IMMEDIATE_TRIES,
     MAX_ATTEMPTS,
@@ -37,7 +38,6 @@ from app.ingest.failures import (
     is_temporary,
     retry_cutoff_iso,
 )
-from app.db.session import get_session_factory
 from app.pdf.branding import BrandError, brand_pdf
 from app.pdf.fetch import FetchError, download_source_pdf
 from app.pipeline import extract as extract_mod

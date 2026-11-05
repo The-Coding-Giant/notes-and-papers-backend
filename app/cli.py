@@ -312,6 +312,24 @@ async def cmd_clean_local(_) -> int:
     return 0
 
 
+async def cmd_ocr_papers(args) -> int:
+    """Read the text of scanned papers (PDFs that are only pictures) so their pages have real content. Run on this machine."""
+    try:
+        import rapidocr  # noqa: F401
+    except ImportError:
+        print("OCR is not installed here. Run:  pip install rapidocr onnxruntime")
+        return 1
+    from app.ingest.ocr import ocr_scanned_papers
+
+    async with db.get_session_factory()() as s:
+        result = await ocr_scanned_papers(
+            s, limit=args.limit, max_pages=args.max_pages, exam=args.exam, dry_run=args.dry_run, retry_skipped=args.retry_skipped
+        )
+    for k, v in result.items():
+        print(f"{k}: {v}")
+    return 0
+
+
 async def cmd_storage_clean(args) -> int:
     """Remove thumbnails, stray files and old versions from the bucket (see app/ingest/storage_clean.py)."""
     from app.ingest.storage_clean import clean_storage
@@ -372,6 +390,12 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--dry-run", action="store_true", help="show what would be removed, change nothing")
     sc.add_argument("--thumbs", action="store_true", help="also remove the thumbnails (unused) and clear them in the database")
     sc.add_argument("--lifecycle", action="store_true", help="set the bucket to keep only the last version of a file")
+    oc = sub.add_parser("ocr-papers", help="read the text of scanned papers (no text layer) with OCR; run on this machine, not on Render")
+    oc.add_argument("--limit", type=int, help="stop after this many papers")
+    oc.add_argument("--max-pages", type=int, default=6, help="read at most this many pages of each paper (default 6)")
+    oc.add_argument("--exam", help="only papers of this exam slug, e.g. uni-rajasthanboard")
+    oc.add_argument("--dry-run", action="store_true", help="show what would be saved, change nothing")
+    oc.add_argument("--retry-skipped", action="store_true", help="try again the papers that gave no readable text before")
     sub.add_parser("clean-local", help="delete PDFs kept on this machine (previews); files live in Backblaze")
     lm = sub.add_parser("learn-mark", help="save a watermark picture so it is removed wherever it appears in a page")
     lm.add_argument("--pdf", required=True)
@@ -385,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging()
     handler = {
         "run": cmd_run, "seo-sync": cmd_seo_sync, "digest": cmd_digest, "weekly-report": cmd_weekly,
-        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
+        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
     }[args.cmd]
 
     async def _main() -> int:

@@ -610,6 +610,8 @@ def _entries_query(kind: str):
             .join(Term, Subject.term_id == Term.id).join(Course, Term.course_id == Course.id)
             .join(University, Course.university_id == University.id)
             .where(PUBLISHED).group_by(University.slug, Course.slug, Term.slug, Subject.slug)
+            # a subject page listing a single paper is noindex on the site, so it stays out of the sitemap
+            .having(func.count(Paper.id) >= 2)
         )
     if kind == "courses":
         courses = (

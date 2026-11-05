@@ -9,7 +9,7 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import quote
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +30,13 @@ from app.services.storage import Storage, get_storage
 
 log = logging.getLogger(__name__)
 BATCH = 1000
-THIN_TEXT_CHARS = 200
+# A paper page is built from its title, description, details, FAQs and related papers (300+ words), not from the text inside the PDF
+# (scanned papers have none). So a page is thin only when its own description is missing or tiny.
+THIN_DESCRIPTION_CHARS = 80
+# Pages for these kinds are not dated papers; a missing year is not a defect for them.
+YEARLESS_KINDS = {"syllabus", "notes", "mock_test"}
+# A subject page that lists a single paper only repeats that paper's page, so the site marks it noindex and leaves it out of the sitemap.
+MIN_PAPERS_FOR_SUBJECT_PAGE = 2
 STORAGE_FREE_TIER_BYTES = 10 * 1024**3  # Backblaze B2 free tier: 10 GB
 
 
@@ -57,23 +63,22 @@ async def refresh_page_issues(session: AsyncSession) -> int:
     rows: list[dict] = []
 
     papers = await session.execute(
-        select(Paper.slug, Paper.meta_title, Paper.meta_description, func.length(Paper.content_text), Paper.file_id, Paper.year, Paper.rights_status, Paper.course_id, Exam.slug)
+        select(Paper.slug, Paper.meta_title, Paper.meta_description, Paper.file_id, Paper.year, Paper.rights_status, Paper.course_id, Exam.slug, Paper.kind)
         .outerjoin(Exam, Paper.exam_id == Exam.id)
         .where(visible_papers())
     )
-    for slug, mt, md, text_len, file_id, year, rights, course_id, exam_slug in papers:
+    for slug, mt, md, file_id, year, rights, course_id, exam_slug, kind in papers:
         link_only = rights == RightsStatus.link_only
         issues = []
         if not mt:
             issues.append("missing_meta_title")
         if not md:
             issues.append("missing_meta_description")
-        # Link-only pages carry metadata, not file text, by design: that is not a defect.
-        if (text_len or 0) < THIN_TEXT_CHARS and not link_only:
+        if md and len(md) < THIN_DESCRIPTION_CHARS:
             issues.append("thin_content")
         if file_id is None and not link_only:
             issues.append("no_stored_file")
-        if year is None:
+        if year is None and kind not in YEARLESS_KINDS:
             issues.append("missing_year")
         path = f"/exams/{exam_slug}/{slug}" if course_id is None and exam_slug else f"/papers/{slug}"  # same rule as the website
         rows.append({"url": f"{base}{path}", "page_type": "paper", "issues": issues, "last_checked": now})
@@ -85,11 +90,13 @@ async def refresh_page_issues(session: AsyncSession) -> int:
         .where(visible_papers())
         .group_by(University.slug, Course.slug, Term.slug, Subject.slug)
     )
+    single_paper_urls: list[str] = []
     for u, c, t, s, n in subjects:
-        rows.append({
-            "url": f"{base}/universities/{u}/{c}/{t}/{s}", "page_type": "subject",
-            "issues": ["thin_content"] if n < 2 else [], "last_checked": now,
-        })
+        url = f"{base}/universities/{u}/{c}/{t}/{s}"
+        if n < MIN_PAPERS_FOR_SUBJECT_PAGE:
+            single_paper_urls.append(url)  # noindex on the site and not in the sitemap: nothing to report
+            continue
+        rows.append({"url": url, "page_type": "subject", "issues": [], "last_checked": now})
     courses = await session.execute(
         select(University.slug, Course.slug).join(Course, Course.university_id == University.id)
         .join(Paper, Paper.course_id == Course.id).where(visible_papers()).distinct()
@@ -103,6 +110,10 @@ async def refresh_page_issues(session: AsyncSession) -> int:
         rows.append({"url": f"{base}/exams/{e}", "page_type": "exam", "issues": [], "last_checked": now})
 
     await _upsert_pages(session, rows)
+    # Forget rows of single-paper subject pages recorded by earlier runs.
+    for i in range(0, len(single_paper_urls), BATCH):
+        await session.execute(delete(SeoPage).where(SeoPage.page_type == "subject", SeoPage.url.in_(single_paper_urls[i : i + BATCH])))
+    await session.commit()
     return len(rows)
 
 

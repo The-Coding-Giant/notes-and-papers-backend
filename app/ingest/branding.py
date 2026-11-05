@@ -23,11 +23,20 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import func, not_, or_, select
+from sqlalchemy import Integer, and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import ROOT, Settings, get_settings
 from app.db.models import Exam, File, Paper, PaperStatus, RightsStatus, Source
+from app.ingest.failures import (
+    IMMEDIATE_TRIES,
+    MAX_ATTEMPTS,
+    PAUSES,
+    TEMPORARY_REGEX,
+    is_dead_source,
+    is_temporary,
+    retry_cutoff_iso,
+)
 from app.db.session import get_session_factory
 from app.pdf.branding import BrandError, brand_pdf
 from app.pdf.fetch import FetchError, download_source_pdf
@@ -205,22 +214,14 @@ async def _mark_failed(factory: async_sessionmaker[AsyncSession], row: Row, erro
         paper = await session.get(Paper, row.id)
         if paper is None:
             return
-        paper.brand_info = {"error": error, "failed_at": datetime.now(UTC).isoformat(timespec="seconds")}
-        err_lower = error.lower()
-        if (
-            error.startswith("HTTP 404")
-            or error.startswith("HTTP 410")
-            or "not return a pdf" in err_lower
-            or "not a real paper" in err_lower
-            or "fzerror" in err_lower
-            or "not a dict" in err_lower
-            or "not a readable pdf" in err_lower
-            or "password protected" in err_lower
-            or "no pages" in err_lower
-            or "corrupt pdf" in err_lower
-            or "corrupted pdf" in err_lower
-            or "footer missing on all" in err_lower
-        ):
+        before = paper.brand_info or {}
+        attempts = int(before.get("attempts", 0)) + 1 if "error" in before else 1
+        paper.brand_info = {
+            "error": error,
+            "failed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "attempts": attempts,  # how many runs have failed on this paper; temporary failures are retried (see failures.py)
+        }
+        if is_dead_source(error):
             paper.missing_from_source = True  # the source file is gone or invalid/corrupt: flagged for review, never deleted
         await session.commit()
 
@@ -236,7 +237,15 @@ async def select_rows(session: AsyncSession, o: BrandOptions) -> list[Row]:
     )
     if not o.force:
         stmt = stmt.where(Paper.branded_at.is_(None))
-        stmt = stmt.where(or_(Paper.brand_info.is_(None), not_(Paper.brand_info.has_key("error"))))
+        # Never tried, or failed for a temporary reason a while ago and not too many times yet. (A paper whose source
+        # file is dead is excluded below: it is flagged missing_from_source.)
+        retryable = and_(
+            Paper.brand_info.has_key("error"),
+            Paper.brand_info["error"].astext.op("~*")(TEMPORARY_REGEX),  # only errors that were a bad moment, not a bad paper
+            func.coalesce(Paper.brand_info["attempts"].astext.cast(Integer), 0) < MAX_ATTEMPTS,
+            func.coalesce(Paper.brand_info["failed_at"].astext, "") < retry_cutoff_iso(),
+        )
+        stmt = stmt.where(or_(Paper.brand_info.is_(None), not_(Paper.brand_info.has_key("error")), retryable))
     if not o.slug:  # a source file that returned 404 is not retried every night (it is flagged for review instead)
         stmt = stmt.where(Paper.missing_from_source.is_(False))
     if o.site:
@@ -273,31 +282,41 @@ async def brand_papers(
     started = time.monotonic()
     preview_dir = ROOT / "data" / "branded-preview"
 
-    async def one(row: Row) -> None:
-        nonlocal done
-        data = None
-        thumb = None
-        text = ""
+    async def attempt(row: Row) -> Outcome:
+        """One full try: download, brand, store, back up, save."""
+        info, data, thumb, text = await asyncio.to_thread(_work, row, s, opts.dry_run, preview_dir)
         try:
-            info, data, thumb, text = await asyncio.to_thread(_work, row, s, opts.dry_run, preview_dir)
             if opts.dry_run:
-                out = Outcome(row.slug, "dry_run", info=info)
-            else:
-                bk = await asyncio.to_thread(_backup, row, s, data, info)  # type: ignore[arg-type]
-                info["backups"] = sorted(k for k in bk if k.endswith("id"))
-                await _save(factory, row, info, bool(thumb), text, bk)
-                out = Outcome(row.slug, "branded", info=info)
-        except (FetchError, BrandError) as e:
-            out = Outcome(row.slug, "failed", error=str(e))
-            if not opts.dry_run:
-                await _mark_failed(factory, row, str(e))
-        except Exception as e:  # noqa: BLE001 - one bad paper must never stop the run
-            log.exception("branding %s failed", row.slug)
-            out = Outcome(row.slug, "failed", error=f"{type(e).__name__}: {e}")
-            if not opts.dry_run:
-                await _mark_failed(factory, row, out.error or "")
+                return Outcome(row.slug, "dry_run", info=info)
+            bk = await asyncio.to_thread(_backup, row, s, data, info)  # type: ignore[arg-type]
+            info["backups"] = sorted(k for k in bk if k.endswith("id"))
+            await _save(factory, row, info, bool(thumb), text, bk)
+            return Outcome(row.slug, "branded", info=info)
         finally:
             del data, thumb, text
+
+    async def one(row: Row) -> None:
+        nonlocal done
+        out: Outcome | None = None
+        error = ""
+        for n in range(IMMEDIATE_TRIES):
+            try:
+                out = await attempt(row)
+                break
+            except (FetchError, BrandError) as e:
+                error = str(e)
+            except Exception as e:  # noqa: BLE001 - one bad paper must never stop the run
+                log.exception("branding %s failed", row.slug)
+                error = f"{type(e).__name__}: {e}"
+            # A bad moment (database deadlock, timeout, the source site busy) usually passes: try the same paper again.
+            if opts.dry_run or n == IMMEDIATE_TRIES - 1 or not is_temporary(error):
+                break
+            progress(f"retrying {row.slug[:60]} after a temporary error: {error[:80]}")
+            await asyncio.sleep(PAUSES[min(n, len(PAUSES) - 1)])
+        if out is None:
+            out = Outcome(row.slug, "failed", error=error)
+            if not opts.dry_run:
+                await _mark_failed(factory, row, error)
         outcomes.append(out)
         done += 1
         if done % 10 == 0:

@@ -30,6 +30,7 @@ from app.core.config import get_settings
 from app.db.models import Job, RunStatus
 from app.db.session import get_session_factory
 from app.ingest.branding import BrandOptions, brand_papers
+from app.ingest.failures import MAX_ATTEMPTS, is_dead_source, is_temporary
 from app.ingest.importer import import_site
 from app.scrape.output import read_site
 from app.scrape.runner import scrape_site
@@ -155,32 +156,35 @@ async def run_sync(
             b = await brand_papers(BrandOptions(limit=brand_limit, max_seconds=BRAND_BUDGET_SECONDS), progress=progress, factory=factory)
             summary["branding"] = {k: b[k] for k in ("total", "branded", "failed", "seconds") if k in b}
             failures = b.get("failures", [])
-            # Source files that returned 404 or corrupted/non-PDF content are invalid source links:
-            # they are flagged for review and not retried. Only genuine system/storage failures are reported as problems.
-            def _is_dead_source(err: str) -> bool:
-                e = str(err).lower()
-                return (
-                    e.startswith("http 404")
-                    or e.startswith("http 410")
-                    or "not return a pdf" in e
-                    or "not a real paper" in e
-                    or "fzerror" in e
-                    or "not a dict" in e
-                    or "not a readable pdf" in e
-                    or "password protected" in e
-                    or "no pages" in e
-                    or "corrupt pdf" in e
-                    or "corrupted pdf" in e
-                    or "footer missing on all" in e
-                )
-
-            real = [f for f in failures if not _is_dead_source(f.get("error", ""))]
-            summary["branding"]["dead_source_links"] = len(failures) - len(real)
-            summary["branding"]["failures"] = real[:10]
+            # Three kinds of failure (see failures.py):
+            #   dead source: the file is gone or corrupt. Flagged for review, never retried, not a problem to alert on.
+            #   temporary: a bad moment (deadlock, timeout, source busy). Retried tonight and on later nights, so only
+            #     counted here, not alerted on (it alerts only once a paper has used up all its attempts, see below).
+            #   other: a genuine fault. Reported as a problem.
+            dead = [f for f in failures if is_dead_source(f.get("error", ""))]
+            alive = [f for f in failures if not is_dead_source(f.get("error", ""))]
+            temporary = [f for f in alive if is_temporary(f.get("error", ""))]
+            real = [f for f in alive if not is_temporary(f.get("error", ""))]
+            summary["branding"]["dead_source_links"] = len(dead)
+            summary["branding"]["will_retry"] = len(temporary)
+            summary["branding"]["failures"] = (real + temporary)[:10]
             if real:
                 summary["problems"].append(
                     f"branding: {len(real)} of {b['total']} failed ({real[0].get('error', '')[:120]})"
                 )
+            async with factory() as session:
+                gave_up = (
+                    await session.execute(
+                        text(
+                            "select count(*) from papers where status = 'published' and file_id is null and not missing_from_source "
+                            "and brand_info ? 'error' and coalesce((brand_info->>'attempts')::int, 0) >= :n"
+                        ),
+                        {"n": MAX_ATTEMPTS},
+                    )
+                ).scalar_one()
+            summary["branding"]["given_up_after_retries"] = gave_up
+            if gave_up:
+                summary["problems"].append(f"branding: {gave_up} paper(s) still fail after {MAX_ATTEMPTS} tries and need a look")
         except Exception as e:  # noqa: BLE001
             log.exception("branding step failed")
             summary["problems"].append(f"branding: {type(e).__name__}: {str(e)[:200]}")

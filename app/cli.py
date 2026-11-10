@@ -14,6 +14,9 @@ import asyncio
 import logging
 import sys
 import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import text
 
 from app.core.logging import setup_logging
 from app.db import session as db
@@ -280,12 +283,55 @@ async def cmd_sync(args) -> int:
         except (ValueError, TypeError):
             job_id = None
 
-    summary = await run_sync(
-        sites=None if args.site == "all" else [args.site],
-        brand_limit=args.brand_limit,
-        refresh=not args.cached,
-        job_id=job_id,
-    )
+    # A run is billed by GitHub for as long as it lives, and the free plan has 2,000 minutes a month. Some nights the work was
+    # finished within about 20 minutes but the run stayed alive for hours. So the whole sync gets a hard limit; shortly before it
+    # the stack of every thread and task is printed (the run log then shows exactly what is stuck), the job is marked failed with
+    # a clear message, and the process is ended for real (a stuck background thread would otherwise keep it running).
+    import faulthandler
+    import os
+
+    limit = int(os.environ.get("SYNC_MAX_SECONDS", 28 * 60))
+    dump_after = max(limit - 30, 1)
+    began = datetime.now(UTC)
+    faulthandler.dump_traceback_later(dump_after, exit=False)
+
+    async def _print_stacks() -> None:
+        await asyncio.sleep(dump_after)
+        print(f"--- the sync is still running after {dump_after} s: where each task is waiting ---", flush=True)
+        for t in asyncio.all_tasks():
+            t.print_stack(limit=8)
+
+    watcher = asyncio.create_task(_print_stacks())
+    try:
+        summary = await asyncio.wait_for(
+            run_sync(
+                sites=None if args.site == "all" else [args.site],
+                brand_limit=args.brand_limit,
+                refresh=not args.cached,
+                job_id=job_id,
+            ),
+            timeout=limit,
+        )
+    except TimeoutError:
+        log.error("The sync did not finish within %s minutes and was stopped", limit // 60)
+        try:
+            async with db.get_session_factory()() as s:
+                await s.execute(
+                    text(
+                        "update jobs set status = 'failed', last_error = :m "
+                        "where type = 'daily_sync' and status = 'running' and locked_at >= :t0"
+                    ),  # only the job this run started or adopted, never another sync that happens to be running
+                    {"m": f"Stopped after {max(limit // 60, 1)} minutes (see the run log for where it was stuck)", "t0": began},
+                )
+                await s.commit()
+        except Exception:  # noqa: BLE001
+            log.exception("could not mark the stopped sync job as failed")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
+    finally:
+        watcher.cancel()
+        faulthandler.cancel_dump_traceback_later()
     log.info("Daily sync complete: %s", summary)
     # Return 0 so GitHub Actions marks the scheduled/dispatched sync as succeeded.
     # Non-fatal branding skips or 404s are recorded in DB and notified via notify.alert.

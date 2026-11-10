@@ -184,22 +184,34 @@ async def sync_search_console(session: AsyncSession, days: int = 28) -> dict:
     return {"pages": len(values)}
 
 
-async def check_stored_files(session: AsyncSession, storage: Storage | None = None, limit: int = 20000) -> dict:
-    """Weekly link check of our own PDFs: does every stored file still exist in storage?"""
+# Backblaze's free plan allows 2,500 "Class B" requests a day (every HEAD or download counts as one) and refuses everything
+# once that is used up, which breaks PDF downloads for the rest of the day. Checking all 11,800 stored files in one run used
+# the whole allowance several times over, so each run looks at a random sample instead (about 1 in 40 files per week).
+LINK_CHECK_SAMPLE = 300
+LINK_CHECK_MAX_ERRORS = 5  # storage refusing or failing: stop at once instead of hammering it
+
+
+async def check_stored_files(session: AsyncSession, storage: Storage | None = None, limit: int = LINK_CHECK_SAMPLE) -> dict:
+    """Weekly link check of our own PDFs: does a random sample of the stored files still exist in storage?"""
     storage = storage or get_storage()
-    files = (await session.execute(select(File.id, File.r2_key).limit(limit))).all()
+    files = (await session.execute(select(File.id, File.r2_key).order_by(func.random()).limit(limit))).all()
     sem = asyncio.Semaphore(8)
     missing: list[str] = []
+    errors = 0
 
     async def one(key: str) -> None:
+        nonlocal errors
         async with sem:
+            if errors >= LINK_CHECK_MAX_ERRORS:
+                return
             try:
                 if await asyncio.to_thread(storage.head, key) is None:
                     missing.append(key)
             except Exception as e:  # noqa: BLE001
+                errors += 1
                 log.warning("head %s failed: %s", key, e)
 
     await asyncio.gather(*(one(k) for _, k in files))
     used = (await session.execute(select(func.coalesce(func.sum(File.size_bytes), 0)))).scalar_one()
-    return {"checked": len(files), "missing": missing, "bytes_used": int(used),
+    return {"checked": len(files), "errors": errors, "missing": missing, "bytes_used": int(used),
             "storage_ratio": round(int(used) / STORAGE_FREE_TIER_BYTES, 3)}

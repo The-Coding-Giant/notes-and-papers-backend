@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import OrderedDict
 
 from fastapi import Response
@@ -27,6 +28,11 @@ from app.services.storage import LocalStorage, aget, ahead, aput, asigned_url, g
 
 log = logging.getLogger(__name__)
 _alerted: set[str] = set()  # one alert per file per process, not one per visitor
+
+# Every request to Backblaze counts against a free daily allowance (see services/seo.py). A file seen to exist is not looked up
+# again for a few hours, so a popular paper costs one request per download instead of two.
+PRESENT_FOR_SECONDS = 6 * 3600
+_present_until: dict[str, float] = {}
 
 CACHE_LIMIT_BYTES = 40 * 1024 * 1024  # a free Render instance has 512 MB: keep the cache small
 _cache: OrderedDict[str, bytes] = OrderedDict()
@@ -132,7 +138,14 @@ async def file_response(file: File, *, filename: str | None = None, inline: bool
     # Older files that carry their covers inside: hand out a short-lived signed link (checked first).
     reachable = True
     try:
-        present = await ahead(file.r2_key) is not None
+        if _present_until.get(file.r2_key, 0.0) > time.monotonic():
+            present = True
+        else:
+            present = await ahead(file.r2_key) is not None
+            if present:
+                if len(_present_until) > 5000:  # bounded memory on a small instance
+                    _present_until.clear()
+                _present_until[file.r2_key] = time.monotonic() + PRESENT_FOR_SECONDS
     except Exception:  # noqa: BLE001 - storage unreachable or erroring
         log.warning("storage check failed for %s", file.r2_key, exc_info=True)
         present, reachable = False, False

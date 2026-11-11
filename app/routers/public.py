@@ -521,13 +521,45 @@ async def download_note(slug: str, inline: bool = False, session: AsyncSession =
     return await file_response(file, filename=f"{note.slug}.pdf", inline=inline)
 
 
-@router.post("/contact", response_model=S.ReportOut, status_code=201, dependencies=[Depends(rate_limit("contact", 5, 3600))])
+@router.post("/contact", response_model=S.ReportOut, status_code=201, dependencies=[Depends(rate_limit("contact", 30, 3600))])
 async def contact(body: S.ContactIn, session: AsyncSession = Depends(get_session)):
-    """General messages land in the same inbox as reports (reason = "contact")."""
-    report = Report(reason="contact", details=f"{body.name}: {body.message}", email=str(body.email))
+    """General messages and chat support inquiries land in the reports inbox."""
+    report = Report(
+        reason=body.reason or "support_chat",
+        details=f"{body.name}: {body.message}",
+        email=str(body.email),
+    )
     session.add(report)
     await session.commit()
     return S.ReportOut(id=str(report.id), status=report.status or "open")
+
+
+@router.get("/contact/my", response_model=list[S.UserSupportMessage], dependencies=[Depends(rate_limit("contact_my", 60, 3600))])
+async def get_my_contact_messages(
+    email: str | None = Query(default=None, max_length=120),
+    session: AsyncSession = Depends(get_session),
+    user: CurrentUser | None = Depends(get_optional_user),
+):
+    target_email = (user.email if user else None) or (email.strip() if email else None)
+    if not target_email or "@" not in target_email:
+        return []
+    stmt = (
+        select(Report)
+        .where(func.lower(Report.email) == target_email.lower().strip())
+        .order_by(Report.created_at.desc())
+        .limit(20)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return [
+        S.UserSupportMessage(
+            id=r.id,
+            reason=r.reason or "support_chat",
+            details=r.details or "",
+            status=r.status or "open",
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]
 
 
 # ---------------------------------------------------------------------------------------- search

@@ -154,6 +154,7 @@ class ReportOut(BaseModel):
 class ReportPatch(BaseModel):
     status: Literal["open", "resolved", "dismissed"]
     unpublish_paper: bool = False
+    reply: str | None = None
 
 
 class UserOut(BaseModel):

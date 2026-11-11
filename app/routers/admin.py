@@ -414,16 +414,27 @@ async def note_file(note_id: uuid.UUID, session: AsyncSession = Depends(get_sess
 
 @router.get("/reports", response_model=Paginated[A.ReportOut], dependencies=staff)
 async def list_reports(
-    status: Literal["open", "resolved", "dismissed"] | None = "open",
+    status: str | None = Query(default="open"),
+    q: str | None = Query(default=None, max_length=120),
+    email: str | None = Query(default=None, max_length=120),
     page: int = Query(default=1, ge=1), size: int = Query(default=20, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
 ):
-    q = select(Report, Paper.slug).outerjoin(Paper, Report.paper_id == Paper.id)
-    if status:
-        q = q.where(Report.status == status)
-    total = (await session.execute(select(func.count()).select_from(q.order_by(None).subquery()))).scalar_one()
+    q_stmt = select(Report, Paper.slug).outerjoin(Paper, Report.paper_id == Paper.id)
+    if status and status.lower() not in ("all", "any", "*", ""):
+        q_stmt = q_stmt.where(Report.status == status.lower())
+    if email and email.strip():
+        q_stmt = q_stmt.where(func.lower(Report.email) == email.strip().lower())
+    if q and q.strip():
+        needle = f"%{q.strip().lower()}%"
+        q_stmt = q_stmt.where(
+            func.lower(Report.details).like(needle)
+            | func.lower(Report.email).like(needle)
+            | func.lower(Report.reason).like(needle)
+        )
+    total = (await session.execute(select(func.count()).select_from(q_stmt.order_by(None).subquery()))).scalar_one()
     off, lim = _page(page, size)
-    rows = (await session.execute(q.order_by(Report.created_at.desc()).limit(lim).offset(off))).all()
+    rows = (await session.execute(q_stmt.order_by(Report.created_at.desc()).limit(lim).offset(off))).all()
     items = [
         A.ReportOut(id=r.id, paper_id=r.paper_id, paper_slug=slug, reason=r.reason, details=r.details, email=r.email,
                     status=r.status, created_at=r.created_at)
@@ -446,8 +457,11 @@ async def patch_report(
         slug = paper.slug
         if await _apply_status(session, paper, PaperStatus.unpublished, actor):
             background.add_task(publish_impact, await _impact(session, paper))
+    if body.reply and body.reply.strip():
+        reply_text = body.reply.strip()
+        report.details = f"{report.details or ''}\n\n[Admin Reply]: {reply_text}"
     report.status = body.status
-    await audit(session, actor, "report.update", "report", report.id, {"status": body.status, "unpublished": body.unpublish_paper})
+    await audit(session, actor, "report.update", "report", report.id, {"status": body.status, "unpublished": body.unpublish_paper, "reply": bool(body.reply)})
     await session.commit()
     if slug is None and report.paper_id:
         slug = (await session.execute(select(Paper.slug).where(Paper.id == report.paper_id))).scalar_one_or_none()

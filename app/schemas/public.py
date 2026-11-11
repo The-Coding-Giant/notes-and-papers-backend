@@ -214,7 +214,16 @@ class NoteSummary(BaseModel):
 class ContactIn(BaseModel):
     name: str = Field(min_length=2, max_length=80)
     email: EmailStr
-    message: str = Field(min_length=1, max_length=500)
+    message: str = Field(min_length=1, max_length=1000)
+    reason: str | None = Field(default="support_chat", max_length=50)
+
+
+class UserSupportMessage(BaseModel):
+    id: uuid.UUID
+    reason: str
+    details: str
+    status: str
+    created_at: datetime
 
 
 class ExamSummary(BaseModel):

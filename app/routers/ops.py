@@ -322,10 +322,9 @@ async def system_status(session: AsyncSession = Depends(get_session)):
                       "" if kind == "b2" else "Set BACKBLAZE_KEY_ID and BACKBLAZE_APPLICATION_KEY (and BACKBLAZE_BUCKET, BACKBLAZE_ENDPOINT if the key is not limited to one bucket)"))
     out.append(_check("Files", "Stored files enabled", "ok" if s.store_files else "warn", "STORE_FILES=true" if s.store_files else "STORE_FILES=false (link-only)"))
     out.append(_check("Files", "Download link lifetime", "info", f"{s.download_url_ttl_seconds} seconds"))
-    tg, dr = backups.telegram_enabled(s), backups.drive_enabled(s)
+    tg = backups.telegram_enabled(s)
     out.append(_check("Files", "Telegram backup", "ok" if tg else "warn", "configured" if tg else "not configured",
                       "" if tg else "Set TELEGRAM_BOT_TOKEN and TELEGRAM_BACKUP_CHANNEL_ID"))
-    out.append(_check("Files", "Google Drive backup", "ok" if dr else "info", "configured" if dr else "not configured (optional)"))
 
     # branding
     def cover(p: str) -> dict:

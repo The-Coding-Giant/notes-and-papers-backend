@@ -77,13 +77,17 @@ def _mark_pixels(img: np.ndarray, tone: int) -> np.ndarray | None:
     return (grown > 0) & (flat > 0)
 
 
-def remove_tone_marks(doc: pymupdf.Document, page: pymupdf.Page) -> int:
+def remove_tone_marks(doc: pymupdf.Document, page: pymupdf.Page, seen_xrefs: set[int] | None = None) -> int:
     """Clear a flat-tone diagonal mark from the page's scan. Returns the number of images changed."""
     if cv2 is None:
         return 0
     changed = 0
     for info in page.get_images(full=True):
         xref, bpc, cs = info[0], info[4], info[5]
+        if seen_xrefs is not None:
+            if xref in seen_xrefs:
+                continue
+            seen_xrefs.add(xref)
         if bpc > 2 or cs != "DeviceGray":
             continue
         try:

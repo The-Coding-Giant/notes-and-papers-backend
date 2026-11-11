@@ -513,9 +513,10 @@ def replace_watermarks(doc: pymupdf.Document, cfg: WatermarkConfig, log: Callabl
     missing: set[int] = set()
     doc_marks: list[tuple[str, np.ndarray]] = []  # pictures of this file's own edge watermark
     confirmed = _CONFIRMED  # marks already read as a web address (kept for the whole run, so OCR is paid once per mark)
+    seen_tone_xrefs: set[int] = set()
     for page in doc:
         if cfg.raster_fallback and tone.available():
-            cleared = tone.remove_tone_marks(doc, page)
+            cleared = tone.remove_tone_marks(doc, page, seen_xrefs=seen_tone_xrefs)
             if cleared:
                 res.tone_removed += cleared
                 res.replaced += cleared

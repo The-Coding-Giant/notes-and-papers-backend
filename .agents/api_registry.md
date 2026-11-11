@@ -35,7 +35,8 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `GET` | `/api/v1/notes` | Public | `subject`, `page`, `page_size` | `Paginated[NoteSummary]` student-uploaded study notes. |
 | `GET` | `/api/v1/notes/{slug}` | Public | `slug` | `NoteSummary` single note details. |
 | `GET` | `/api/v1/notes/{slug}/download` | Public | `slug` (30 req/min) | Presigned download link for student note PDF. |
-| `POST` | `/api/v1/contact` | Public | `{reason, email, details, paper_slug}` (5 req/hr) | `ReportOut` submits problem report or DMCA takedown request. |
+| `POST` | `/api/v1/contact` | Public | `{name, email, message, reason?}` (30 req/hr) | `ReportOut` submits student inquiry or support chat message. |
+| `GET` | `/api/v1/contact/my` | Public | `?email=` (60 req/hr) | `list[UserSupportMessage]` returns recent inquiries and admin replies. |
 | `GET` | `/api/v1/seo/sitemap/{type}` | Public | `type` (`courses`\|`papers`\|`subjects`\|`exams`), `page` | `SitemapPage` list of URLs with `lastmod` timestamps for XML sitemaps. |
 | `POST` | `/api/v1/events` | Public | `{type, path, paper_id, query, session_id, meta}` (120 req/min) | Ingests client analytics events (fire-and-forget). |
 
@@ -78,8 +79,8 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `POST` | `/papers/{id}/reject` | Moderator | Sets paper status to `rejected`. |
 | `POST` | `/papers/bulk` | Admin | Bulk status updates: `publish`, `unpublish`, `reject`, `tag`. |
 | `POST` | `/papers/{id}/merge` | Admin | Merges duplicate paper into target paper, updating listings. |
-| `GET` | `/reports` | Moderator | List user problem reports and copyright claims. |
-| `PATCH` | `/reports/{id}` | Moderator | Update report status (`open`, `resolved`, `dismissed`). |
+| `GET` | `/reports` | Moderator | List user reports and support chats. Queryable by `status`, `email`, `q`, `page`, `size`. |
+| `PATCH` | `/reports/{id}` | Moderator | Update report status (`open`, `resolved`, `dismissed`) and optional `reply` message. |
 | `GET` | `/sources` | Admin | List registered scraper adapters and schedule configurations. |
 | `POST` | `/sources` | Admin | Register new scraper source. |
 | `PATCH` | `/sources/{id}` | Admin | Enable/disable source, adjust rate limits and schedules. |

@@ -26,4 +26,11 @@
 - **ADR-011 GitHub Dispatch Fallback Defaults.** Configured default repository (`The-Coding-Giant/notes-and-papers-backend`) and dispatch token fallbacks in `app/core/config.py`. Prevents `502 Bad Gateway` errors if the environment variables are not manually entered in the Render web service dashboard.
 - **ADR-012 Crawler Normalization & School Board Taxonomy Matching.** Crawler source mappings and exam slugs (e.g. `uni-rajasthanboard`, `uni-upboardonline`, `uni-westbengalboard`) align with frontend board taxonomy (`kind="board"` or `kind="university_site"`). The frontend's `BOARD_CLEAN_NAMES` and `cleanExamTitle` normalizers translate raw scraper slugs into clean public display titles like "RBSE Board (Rajasthan BSER)" and "UPMSP UP Board (Uttar Pradesh)".
 - **ADR-013 CORS & Custom Domain Origin Policy.** Allowed CORS origins include production frontend on Cloudflare (`https://notesandpapers.dpdns.org`) alongside custom domain aliases (`https://notesandpapers.in`, `https://notesandpapers.com`), development origins (`http://localhost:3010`), and admin environments.
+- **ADR-014 Two-Way Student Inquiries & Admin Reply Threading.**
+  1. `POST /api/v1/contact` enhanced with custom `reason` (default `"support_chat"`), 1000-character message ceiling, and increased rate limit (30 req/hr).
+  2. `GET /api/v1/contact/my` implemented allowing students to fetch their submitted support inquiries and view admin replies based on verified or query email.
+  3. `PATCH /api/v1/admin/reports/{id}` supports optional `reply` string payload. When provided, appends `\n\n[Admin Reply]: <text>` to `report.details` and emits an audit record with `reply: True`.
+- **ADR-015 Flexible Admin Report Querying & Validation Relaxation.**
+  1. In `GET /api/v1/admin/reports`, changed `status` from rigid `Literal["open", "resolved", "dismissed"]` to `str | None`. Values like `"all"`, `"any"`, or `"*"` bypass filtering, eliminating `422 Unprocessable Entity` validation errors.
+  2. Added `email` and `q` substring filters to isolate conversations by student email or search message content.
 

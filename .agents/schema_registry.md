@@ -200,14 +200,19 @@ Individual download events.
 - `ip_hash` (Text, nullable: anonymized hash for analytics)
 
 ### `reports`
-User issue submissions and copyright takedown requests.
+User issue submissions, support chat inquiries, and copyright takedown requests.
 - `id` (UUID, PK)
 - `paper_id` (UUID, FK -> `papers.id`, nullable)
-- `reason` (Text, nullable: `broken_link`, `wrong_subject`, `copyright_infringement`, `poor_quality`)
-- `details` (Text, nullable)
+- `reason` (Text, nullable: `broken_link`, `wrong_subject`, `copyright_infringement`, `poor_quality`, `support_chat`, `contact`)
+- `details` (Text, nullable: user inquiry text and appended `\n\n[Admin Reply]: <text>` threads)
 - `email` (Text, nullable)
-- `status` (Text, default `'open'`)
+- `status` (Text, default `'open'`: `open`, `resolved`, `dismissed`)
 - `created_at` (TIMESTAMPTZ, default `now()`)
+
+### Pydantic Schemas (Support & Reports)
+- `ContactIn`: `{name: str (2..80), email: EmailStr, message: str (1..1000), reason: str | None = 'support_chat'}`
+- `UserSupportMessage`: `{id: UUID, reason: str, details: str, status: str, created_at: datetime}`
+- `ReportPatch`: `{status: Literal['open', 'resolved', 'dismissed'], unpublish_paper: bool = False, reply: str | None = None}`
 
 ### `crawl_runs`
 Scraper execution audit.

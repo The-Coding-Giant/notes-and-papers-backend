@@ -1,13 +1,22 @@
-# Handover (2026-11-11, fourth pass)
+# Handover (2026-11-12, fifth pass)
 
 ## 1. Operational State
-- **Production API:** Live on Render at [https://notes-and-papers-backend.onrender.com/healthz](https://notes-and-papers-backend.onrender.com/healthz) and [https://backend.notesandpapers.dpdns.org/health](https://backend.notesandpapers.dpdns.org/health) (HTTP 200 OK). Auto-deploying from `main` branch (Commit `2fa97f5`).
-- **Frontend Live on Vercel & Cloudflare:** Deployed at [https://notes-and-papers-frontend-5ywo31agi-the-coding-giants-projects.vercel.app](https://notes-and-papers-frontend-5ywo31agi-the-coding-giants-projects.vercel.app) and [https://notesandpapers.dpdns.org](https://notesandpapers.dpdns.org).
-- **Two-Way Support & Helpdesk Capabilities (ADR-014 & ADR-015):**
-  - **Student Inquiries (`POST /api/v1/contact`):** Accepts `{name, email, message, reason}` with rate limit increased to 30 requests/hour.
-  - **Student Ticket Lookup (`GET /api/v1/contact/my`):** Returns recent inquiry status and threaded admin responses for the given email.
-  - **Admin Report Threading (`PATCH /api/v1/admin/reports/{id}`):** Accepts optional `reply` parameter, automatically appending `\n\n[Admin Reply]: <text>` to the report details.
-  - **Flexible Report Filtering (`GET /api/v1/admin/reports`):** Relaxed `status` literal constraint to prevent 422 errors; added `email` and `q` search parameters.
+- **Production API:** Live on Render at [https://notes-and-papers-backend.onrender.com/healthz](https://notes-and-papers-backend.onrender.com/healthz) and [https://backend.notesandpapers.dpdns.org/health](https://backend.notesandpapers.dpdns.org/health) (HTTP 200 OK). Auto-deploying from `main` branch.
+- **Database Schema Revision:** `0008` (`0008_support_chat.py`) applied cleanly on Supabase PostgreSQL.
+- **Dedicated 1-on-1 Support Chat Engine (`chat_conversations` & `chat_messages` - ADR-016):**
+  - Replaced legacy per-message report tickets with dedicated PostgreSQL tables `chat_conversations` and `chat_messages` (with Supabase RLS lockdown & idempotent backfill grouping historical inquiries by unique user email).
+  - **One Conversation Per User Guaranteed:** `guest_key` (`UNIQUE`: `email:<lower>` or `guest:<uuid>`) in `app/services/chat.py` guarantees that repeat messages from the same browser or email merge cleanly into ONE single thread and never generate duplicate chats.
+  - **Public Guest Endpoints (`app/routers/public.py`):**
+    - `GET /api/v1/chat`: Fetches 1-on-1 thread by `guest_id`/`email`/`user` with optional `mark_read=true`.
+    - `POST /api/v1/chat/messages`: Appends guest message, increments `unread_by_admin`, resets `unread_by_guest = 0`.
+    - `POST /api/v1/chat/read`: Clears guest unread notification count.
+    - `POST /api/v1/contact`: Contact form submissions route directly into `append_guest_message` (no duplicate tickets).
+  - **Admin Helpdesk Endpoints (`app/routers/admin.py`):**
+    - `GET /api/v1/admin/chats`: Unique list of conversations sorted by `last_message_at DESC`.
+    - `GET /api/v1/admin/chats/unread`: Lightweight count of unread conversations for the admin sidebar badge.
+    - `GET /api/v1/admin/chats/{conversation_id}`: Full chronological message thread; clears `unread_by_admin`.
+    - `POST /api/v1/admin/chats/{conversation_id}/messages`: Appends admin reply, clears `unread_by_admin`, increments `unread_by_guest`, writes audit log.
+    - `DELETE /api/v1/admin/chats/{conversation_id}`: Deletes conversation.
 - **Local Server:** Running locally on `http://127.0.0.1:8000` (`uvicorn app.main:app --port 8000 --reload`).
 - **Database:** Supabase PostgreSQL connected via async session pooler on port 5432 (`supabase_db_pooler_url`).
 - **School Boards & Multi-Domain Support:** Crawler sources (RBSE, CBSE, UP Board, ICSE, MP Board, CG Open School) serve exam papers with `Exam.kind = "board"` and `Exam.kind = "university_site"`. Slugs align with frontend `BOARD_CLEAN_NAMES` and `cleanExamTitle`.

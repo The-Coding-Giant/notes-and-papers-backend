@@ -33,4 +33,9 @@
 - **ADR-015 Flexible Admin Report Querying & Validation Relaxation.**
   1. In `GET /api/v1/admin/reports`, changed `status` from rigid `Literal["open", "resolved", "dismissed"]` to `str | None`. Values like `"all"`, `"any"`, or `"*"` bypass filtering, eliminating `422 Unprocessable Entity` validation errors.
   2. Added `email` and `q` substring filters to isolate conversations by student email or search message content.
+- **ADR-016 Dedicated 1-on-1 Support Chat Engine (`chat_conversations` + `chat_messages`).**
+  Replaced report-based ticketing hacks (`[Admin Reply]:` string splitting in `reports`) with dedicated PostgreSQL tables via Alembic migration `0008_support_chat.py` (with Supabase RLS enabled & automatic historical backfill by email):
+  1. **Zero Duplicate Chats (`guest_key UNIQUE`):** `app/services/chat.py` resolves identities using `email:<lower>` (preferred) or anonymous browser `guest:<uuid>`. If an anonymous guest subsequently provides an email matching an existing conversation, messages automatically merge into one thread and remove the orphan shell.
+  2. **Pure Chat Messaging Without Tickets:** Eliminated `open`/`resolved` ticket state from live chats. Unread visibility uses explicit integer counters `unread_by_admin` and `unread_by_guest` updated atomically on message send/read.
+  3. **Unified Intake:** `POST /api/v1/contact` delegates directly to `append_guest_message`, ensuring `/contact` page form submissions appear smoothly inside the same 1-on-1 chat inbox.
 

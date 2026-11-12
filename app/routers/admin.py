@@ -24,6 +24,8 @@ from app.core.text import slugify
 from app.db.models import (
     AuditLog,
     Bookmark,
+    ChatConversation,
+    ChatMessage,
     Course,
     CrawlRun,
     Download,
@@ -49,6 +51,7 @@ from app.db.session import get_session
 from app.schemas import admin as A
 from app.schemas.public import Paginated
 from app.services import covers, github
+from app.services.chat import load_conversation_messages
 from app.services.filesend import file_response
 from app.services.revalidate import Impact, publish_impact
 from app.services.storage import asigned_url
@@ -467,6 +470,145 @@ async def patch_report(
         slug = (await session.execute(select(Paper.slug).where(Paper.id == report.paper_id))).scalar_one_or_none()
     return A.ReportOut(id=report.id, paper_id=report.paper_id, paper_slug=slug, reason=report.reason, details=report.details,
                        email=report.email, status=report.status, created_at=report.created_at)
+
+
+# ---------------------------------------------------------------------------------------- support chat (1-on-1)
+
+def _chat_summary(c: ChatConversation) -> A.AdminChatSummaryOut:
+    return A.AdminChatSummaryOut(
+        id=c.id,
+        guest_key=c.guest_key,
+        guest_name=c.guest_name,
+        guest_email=c.guest_email,
+        unread_by_admin=c.unread_by_admin or 0,
+        last_message_text=c.last_message_text,
+        last_message_sender=c.last_message_sender,
+        last_message_at=c.last_message_at,
+        created_at=c.created_at,
+    )
+
+
+@router.get("/chats", response_model=list[A.AdminChatSummaryOut], dependencies=staff)
+async def list_chats(
+    q: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=100, ge=1, le=200),
+    session: AsyncSession = Depends(get_session),
+):
+    """List unique user/guest support conversations (one row per user)."""
+    stmt = select(ChatConversation)
+    if q and q.strip():
+        needle = f"%{q.strip().lower()}%"
+        stmt = stmt.where(
+            func.lower(func.coalesce(ChatConversation.guest_name, "")).like(needle)
+            | func.lower(func.coalesce(ChatConversation.guest_email, "")).like(needle)
+            | func.lower(func.coalesce(ChatConversation.last_message_text, "")).like(needle)
+        )
+    rows = (
+        await session.execute(
+            stmt.order_by(ChatConversation.last_message_at.desc()).limit(limit)
+        )
+    ).scalars().all()
+    return [_chat_summary(c) for c in rows]
+
+
+@router.get("/chats/unread", response_model=A.AdminChatUnreadCountOut, dependencies=staff)
+async def chats_unread_count(session: AsyncSession = Depends(get_session)):
+    row = (
+        await session.execute(
+            select(
+                func.count(ChatConversation.id),
+                func.coalesce(func.sum(ChatConversation.unread_by_admin), 0),
+            ).where(ChatConversation.unread_by_admin > 0)
+        )
+    ).one()
+    return A.AdminChatUnreadCountOut(
+        unread_conversations=int(row[0] or 0),
+        unread_messages=int(row[1] or 0),
+    )
+
+
+@router.get("/chats/{conversation_id}", response_model=A.AdminChatDetailOut, dependencies=staff)
+async def get_chat_detail(
+    conversation_id: uuid.UUID,
+    mark_read: bool = Query(default=True),
+    session: AsyncSession = Depends(get_session),
+):
+    conv = await session.get(ChatConversation, conversation_id)
+    if conv is None:
+        raise ApiError(404, "Conversation not found")
+    if mark_read and (conv.unread_by_admin or 0) > 0:
+        conv.unread_by_admin = 0
+        await session.commit()
+    msgs = await load_conversation_messages(session, conv.id)
+    return A.AdminChatDetailOut(
+        **_chat_summary(conv).model_dump(),
+        messages=[
+            A.AdminChatMessageOut(
+                id=m.id,
+                sender="admin" if m.sender == "admin" else "guest",
+                text=m.text,
+                created_at=m.created_at,
+            )
+            for m in msgs
+        ],
+    )
+
+
+@router.post("/chats/{conversation_id}/messages", response_model=A.AdminChatMessageOut, status_code=201, dependencies=staff)
+async def reply_to_chat(
+    conversation_id: uuid.UUID,
+    body: A.AdminChatReplyIn,
+    session: AsyncSession = Depends(get_session),
+    actor: CurrentUser = Depends(require_staff),
+):
+    conv = await session.get(ChatConversation, conversation_id)
+    if conv is None:
+        raise ApiError(404, "Conversation not found")
+
+    clean_text = body.text.strip()
+    now = datetime.now(UTC)
+    msg = ChatMessage(
+        conversation_id=conv.id,
+        sender="admin",
+        text=clean_text,
+        created_at=now,
+    )
+    session.add(msg)
+    conv.last_message_text = clean_text[:300]
+    conv.last_message_sender = "admin"
+    conv.last_message_at = now
+    conv.unread_by_admin = 0
+    conv.unread_by_guest = (conv.unread_by_guest or 0) + 1
+
+    await audit(session, actor, "chat.reply", "chat_conversation", conv.id, {"length": len(clean_text)})
+    await session.commit()
+    await session.refresh(msg)
+    return A.AdminChatMessageOut(id=msg.id, sender="admin", text=msg.text, created_at=msg.created_at)
+
+
+@router.post("/chats/{conversation_id}/read", status_code=204, dependencies=staff)
+async def mark_chat_read(
+    conversation_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+):
+    conv = await session.get(ChatConversation, conversation_id)
+    if conv and (conv.unread_by_admin or 0) > 0:
+        conv.unread_by_admin = 0
+        await session.commit()
+
+
+@router.delete("/chats/{conversation_id}", status_code=204, dependencies=staff)
+async def delete_chat(
+    conversation_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    actor: CurrentUser = Depends(require_staff),
+):
+    conv = await session.get(ChatConversation, conversation_id)
+    if conv is None:
+        raise ApiError(404, "Conversation not found")
+    await audit(session, actor, "chat.delete", "chat_conversation", conv.id, {"guest_key": conv.guest_key})
+    await session.delete(conv)
+    await session.commit()
 
 
 # ---------------------------------------------------------------------------------------- sources & runs

@@ -211,3 +211,35 @@ class AuditOut(BaseModel):
     entity_id: str | None
     diff: dict[str, Any] | None
     created_at: datetime
+
+
+class AdminChatMessageOut(BaseModel):
+    id: uuid.UUID
+    sender: Literal["guest", "admin"]
+    text: str
+    created_at: datetime
+
+
+class AdminChatSummaryOut(BaseModel):
+    id: uuid.UUID
+    guest_key: str
+    guest_name: str | None
+    guest_email: str | None
+    unread_by_admin: int
+    last_message_text: str | None
+    last_message_sender: str | None
+    last_message_at: datetime
+    created_at: datetime
+
+
+class AdminChatDetailOut(AdminChatSummaryOut):
+    messages: list[AdminChatMessageOut]
+
+
+class AdminChatReplyIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class AdminChatUnreadCountOut(BaseModel):
+    unread_conversations: int
+    unread_messages: int

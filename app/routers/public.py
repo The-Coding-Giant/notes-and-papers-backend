@@ -37,6 +37,11 @@ from app.db.models import (
 from app.db.session import get_session, get_session_factory
 from app.schemas import public as S
 from app.services import notify
+from app.services.chat import (
+    append_guest_message,
+    find_guest_conversation,
+    load_conversation_messages,
+)
 from app.services.filesend import file_response
 from app.services.queries import SUMMARY_COLUMNS, published_papers, to_summary, visible_papers
 from app.services.search import SearchFilters, get_search_backend
@@ -523,15 +528,98 @@ async def download_note(slug: str, inline: bool = False, session: AsyncSession =
 
 @router.post("/contact", response_model=S.ReportOut, status_code=201, dependencies=[Depends(rate_limit("contact", 30, 3600))])
 async def contact(body: S.ContactIn, session: AsyncSession = Depends(get_session)):
-    """General messages and chat support inquiries land in the reports inbox."""
-    report = Report(
-        reason=body.reason or "support_chat",
-        details=f"{body.name}: {body.message}",
+    """Contact form messages feed directly into the unified 1-on-1 support chat (one thread per email)."""
+    conv, _ = await append_guest_message(
+        session,
+        guest_id=None,
         email=str(body.email),
+        name=body.name,
+        text=body.message,
     )
-    session.add(report)
-    await session.commit()
-    return S.ReportOut(id=str(report.id), status=report.status or "open")
+    return S.ReportOut(id=str(conv.id), status="open")
+
+
+@router.get("/chat", response_model=S.GuestChatStateOut, dependencies=[Depends(rate_limit("chat_read", 240, 60))])
+async def get_guest_chat(
+    guest_id: str | None = Query(default=None, max_length=120),
+    email: str | None = Query(default=None, max_length=120),
+    mark_read: bool = Query(default=False),
+    session: AsyncSession = Depends(get_session),
+    user: CurrentUser | None = Depends(get_optional_user),
+):
+    """Fetch the single 1-on-1 chat history for the active user or anonymous browser guest."""
+    target_email = (user.email if user and user.email else None) or email
+    conv = await find_guest_conversation(session, guest_id=guest_id, email=target_email)
+    if conv is None:
+        return S.GuestChatStateOut()
+
+    if mark_read and conv.unread_by_guest > 0:
+        conv.unread_by_guest = 0
+        await session.commit()
+
+    msgs = await load_conversation_messages(session, conv.id)
+    return S.GuestChatStateOut(
+        conversation_id=conv.id,
+        guest_name=conv.guest_name,
+        guest_email=conv.guest_email,
+        unread_by_guest=conv.unread_by_guest,
+        messages=[
+            S.ChatMessageOut(
+                id=m.id,
+                sender="admin" if m.sender == "admin" else "guest",
+                text=m.text,
+                created_at=m.created_at,
+            )
+            for m in msgs
+        ],
+    )
+
+
+@router.post("/chat/messages", response_model=S.GuestChatStateOut, status_code=201, dependencies=[Depends(rate_limit("chat_send", 60, 60))])
+async def send_guest_chat_message(
+    body: S.GuestSendMessageIn,
+    session: AsyncSession = Depends(get_session),
+    user: CurrentUser | None = Depends(get_optional_user),
+):
+    """Send a chat message from a guest or signed-in user into their single support conversation."""
+    target_email = (user.email if user and user.email else None) or body.email
+    target_name = body.name or (user.display_name if user else None)
+    conv, msgs = await append_guest_message(
+        session,
+        guest_id=body.guest_id,
+        email=target_email,
+        name=target_name,
+        text=body.text,
+    )
+    return S.GuestChatStateOut(
+        conversation_id=conv.id,
+        guest_name=conv.guest_name,
+        guest_email=conv.guest_email,
+        unread_by_guest=conv.unread_by_guest,
+        messages=[
+            S.ChatMessageOut(
+                id=m.id,
+                sender="admin" if m.sender == "admin" else "guest",
+                text=m.text,
+                created_at=m.created_at,
+            )
+            for m in msgs
+        ],
+    )
+
+
+@router.post("/chat/read", status_code=204, dependencies=[Depends(rate_limit("chat_read", 120, 60))])
+async def mark_guest_chat_read(
+    guest_id: str | None = Query(default=None, max_length=120),
+    email: str | None = Query(default=None, max_length=120),
+    session: AsyncSession = Depends(get_session),
+    user: CurrentUser | None = Depends(get_optional_user),
+):
+    target_email = (user.email if user and user.email else None) or email
+    conv = await find_guest_conversation(session, guest_id=guest_id, email=target_email)
+    if conv and conv.unread_by_guest > 0:
+        conv.unread_by_guest = 0
+        await session.commit()
 
 
 @router.get("/contact/my", response_model=list[S.UserSupportMessage], dependencies=[Depends(rate_limit("contact_my", 60, 3600))])
@@ -543,22 +631,19 @@ async def get_my_contact_messages(
     target_email = (user.email if user else None) or (email.strip() if email else None)
     if not target_email or "@" not in target_email:
         return []
-    stmt = (
-        select(Report)
-        .where(func.lower(Report.email) == target_email.lower().strip())
-        .order_by(Report.created_at.desc())
-        .limit(20)
-    )
-    rows = (await session.execute(stmt)).scalars().all()
+    conv = await find_guest_conversation(session, guest_id=None, email=target_email)
+    if not conv:
+        return []
+    msgs = await load_conversation_messages(session, conv.id)
     return [
         S.UserSupportMessage(
-            id=r.id,
-            reason=r.reason or "support_chat",
-            details=r.details or "",
-            status=r.status or "open",
-            created_at=r.created_at,
+            id=m.id,
+            reason="support_chat",
+            details=f"{conv.guest_name or 'Guest'}: {m.text}" if m.sender == "guest" else f"[Admin Reply]: {m.text}",
+            status="open",
+            created_at=m.created_at,
         )
-        for r in rows
+        for m in msgs
     ]
 
 

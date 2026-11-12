@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from typing import Generic, Literal, TypeVar
 
@@ -224,6 +225,28 @@ class UserSupportMessage(BaseModel):
     details: str
     status: str
     created_at: datetime
+
+
+class ChatMessageOut(BaseModel):
+    id: uuid.UUID
+    sender: Literal["guest", "admin"]
+    text: str
+    created_at: datetime
+
+
+class GuestChatStateOut(BaseModel):
+    conversation_id: uuid.UUID | None = None
+    guest_name: str | None = None
+    guest_email: str | None = None
+    unread_by_guest: int = 0
+    messages: list[ChatMessageOut] = []
+
+
+class GuestSendMessageIn(BaseModel):
+    guest_id: str | None = Field(default=None, max_length=120)
+    name: str | None = Field(default=None, max_length=80)
+    email: str | None = Field(default=None, max_length=120)
+    text: str = Field(min_length=1, max_length=2000)
 
 
 class ExamSummary(BaseModel):

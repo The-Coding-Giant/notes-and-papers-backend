@@ -426,3 +426,39 @@ class AuditLog(Base):
     entity_id: Mapped[str | None] = mapped_column(Text)
     diff: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _now()
+
+
+class ChatConversation(Base):
+    """Single 1-on-1 support chat conversation per unique user/guest."""
+
+    __tablename__ = "chat_conversations"
+    id: Mapped[uuid.UUID] = uuid_pk()
+    guest_key: Mapped[str] = mapped_column(Text, unique=True)
+    guest_name: Mapped[str | None] = mapped_column(Text)
+    guest_email: Mapped[str | None] = mapped_column(Text)
+    unread_by_admin: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    unread_by_guest: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    last_message_text: Mapped[str | None] = mapped_column(Text)
+    last_message_sender: Mapped[str | None] = mapped_column(Text)
+    last_message_at: Mapped[datetime] = _now()
+    created_at: Mapped[datetime] = _now()
+
+    messages: Mapped[list[ChatMessage]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        order_by="ChatMessage.created_at.asc()",
+    )
+
+
+class ChatMessage(Base):
+    """Individual chat message inside a 1-on-1 ChatConversation."""
+
+    __tablename__ = "chat_messages"
+    __table_args__ = (CheckConstraint("sender in ('guest','admin')", name="chat_messages_sender_check"),)
+    id: Mapped[uuid.UUID] = uuid_pk()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chat_conversations.id", ondelete="CASCADE"))
+    sender: Mapped[str] = mapped_column(Text)
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _now()
+
+    conversation: Mapped[ChatConversation] = relationship(back_populates="messages")

@@ -35,8 +35,11 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `GET` | `/api/v1/notes` | Public | `subject`, `page`, `page_size` | `Paginated[NoteSummary]` student-uploaded study notes. |
 | `GET` | `/api/v1/notes/{slug}` | Public | `slug` | `NoteSummary` single note details. |
 | `GET` | `/api/v1/notes/{slug}/download` | Public | `slug` (30 req/min) | Presigned download link for student note PDF. |
-| `POST` | `/api/v1/contact` | Public | `{name, email, message, reason?}` (30 req/hr) | `ReportOut` submits student inquiry or support chat message. |
-| `GET` | `/api/v1/contact/my` | Public | `?email=` (60 req/hr) | `list[UserSupportMessage]` returns recent inquiries and admin replies. |
+| `POST` | `/api/v1/contact` | Public | `{name, email, message, reason?}` (30 req/hr) | `ReportOut` routes contact message into 1-on-1 support chat (`chat_conversations`). |
+| `GET` | `/api/v1/contact/my` | Public | `?email=` (60 req/hr) | `list[UserSupportMessage]` returns chat messages formatted cleanly for compatibility. |
+| `GET` | `/api/v1/chat` | Public | `?guest_id=&email=&mark_read=` (240 req/min) | `GuestChatStateOut` returns the single 1-on-1 conversation for this guest/user. |
+| `POST` | `/api/v1/chat/messages` | Public | `{guest_id?, name?, email?, text}` (60 req/min) | `GuestChatStateOut` appends guest message to their single conversation and increments `unread_by_admin`. |
+| `POST` | `/api/v1/chat/read` | Public | `?guest_id=&email=` (120 req/min) | Clears `unread_by_guest` counter for this conversation. |
 | `GET` | `/api/v1/seo/sitemap/{type}` | Public | `type` (`courses`\|`papers`\|`subjects`\|`exams`), `page` | `SitemapPage` list of URLs with `lastmod` timestamps for XML sitemaps. |
 | `POST` | `/api/v1/events` | Public | `{type, path, paper_id, query, session_id, meta}` (120 req/min) | Ingests client analytics events (fire-and-forget). |
 
@@ -79,8 +82,14 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `POST` | `/papers/{id}/reject` | Moderator | Sets paper status to `rejected`. |
 | `POST` | `/papers/bulk` | Admin | Bulk status updates: `publish`, `unpublish`, `reject`, `tag`. |
 | `POST` | `/papers/{id}/merge` | Admin | Merges duplicate paper into target paper, updating listings. |
-| `GET` | `/reports` | Moderator | List user reports and support chats. Queryable by `status`, `email`, `q`, `page`, `size`. |
+| `GET` | `/reports` | Moderator | List paper bug reports and copyright takedowns. Queryable by `status`, `email`, `q`, `page`, `size`. |
 | `PATCH` | `/reports/{id}` | Moderator | Update report status (`open`, `resolved`, `dismissed`) and optional `reply` message. |
+| `GET` | `/chats` | Moderator | List unique 1-on-1 support conversations (`AdminChatSummaryOut`), sorted by `last_message_at DESC`. |
+| `GET` | `/chats/unread` | Moderator | Lightweight unread counters (`unread_conversations`, `unread_messages`) for admin sidebar badge. |
+| `GET` | `/chats/{id}` | Moderator | Load chronological messages for one conversation and auto-clear `unread_by_admin`. |
+| `POST` | `/chats/{id}/messages` | Moderator | Reply `{text}` into conversation; clears `unread_by_admin` and increments `unread_by_guest`. |
+| `POST` | `/chats/{id}/read` | Moderator | Mark conversation as read by admin (`unread_by_admin = 0`). |
+| `DELETE` | `/chats/{id}` | Moderator | Delete a conversation and cascade-remove its messages. |
 | `GET` | `/sources` | Admin | List registered scraper adapters and schedule configurations. |
 | `POST` | `/sources` | Admin | Register new scraper source. |
 | `PATCH` | `/sources/{id}` | Admin | Enable/disable source, adjust rate limits and schedules. |

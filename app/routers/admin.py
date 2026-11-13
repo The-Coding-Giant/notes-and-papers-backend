@@ -29,6 +29,7 @@ from app.db.models import (
     Course,
     CrawlRun,
     Download,
+    Event,
     File,
     Job,
     Note,
@@ -913,10 +914,17 @@ async def overview(days: int = Query(default=30, ge=7, le=90), session: AsyncSes
         "papers_new_week": await count(Paper.created_at >= week_ago),
         "missing_from_source": await count(Paper.missing_from_source.is_(True)),
         "failed_runs_24h": await count(CrawlRun.status == RunStatus.failed, CrawlRun.created_at >= day_ago, col=CrawlRun.id),
+        "downloads_total": await count(Event.type == "download_success", col=Event.id),
+        "downloads_7d": await count(Event.type == "download_success", Event.created_at >= week_ago, col=Event.id),
+        "downloads_today": await count(Event.type == "download_success", Event.created_at >= day_ago, col=Event.id),
+        "searches_total": await count(col=SearchLog.id),
         "searches_7d": await count(SearchLog.created_at >= week_ago, col=SearchLog.id),
-        "downloads_7d": await count(Download.created_at >= week_ago, col=Download.id),
+        "searches_today": await count(SearchLog.created_at >= day_ago, col=SearchLog.id),
         "open_reports": await count(Report.status == "open", col=Report.id),
         "notes_pending": await count(Note.status == PaperStatus.pending_review, col=Note.id),
+        "users_total": await count(col=Profile.id),
+        "chats_unread": await count(ChatConversation.unread_by_admin > 0, col=ChatConversation.id),
+        "chats_open": await count(ChatConversation.status == "open", col=ChatConversation.id),
         "indexed_pages": await count(SeoPage.indexed.is_(True), col=SeoPage.url),
         "tracked_pages": await count(col=SeoPage.url),
     }
@@ -926,7 +934,7 @@ async def overview(days: int = Query(default=30, ge=7, le=90), session: AsyncSes
         "charts": {
             "new_papers": await _daily(session, Paper.created_at, [], days),
             "searches": await _daily(session, SearchLog.created_at, [], days),
-            "downloads": await _daily(session, Download.created_at, [], days),
+            "downloads": await _daily(session, Event.created_at, [Event.type == "download_success"], days),
         },
     }
 

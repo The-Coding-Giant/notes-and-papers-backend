@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 T = TypeVar("T")
 
@@ -218,6 +218,11 @@ class ContactIn(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
     reason: str | None = Field(default="support_chat", max_length=50)
 
+    @field_validator("message", mode="before")
+    @classmethod
+    def strip_message(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
 
 class UserSupportMessage(BaseModel):
     id: uuid.UUID
@@ -235,6 +240,8 @@ class ChatMessageOut(BaseModel):
 
 
 class GuestChatStateOut(BaseModel):
+    """Authenticated account chat; legacy guest_* response names remain compatible."""
+
     conversation_id: uuid.UUID | None = None
     guest_name: str | None = None
     guest_email: str | None = None
@@ -243,10 +250,14 @@ class GuestChatStateOut(BaseModel):
 
 
 class GuestSendMessageIn(BaseModel):
-    guest_id: str | None = Field(default=None, max_length=120)
-    name: str | None = Field(default=None, max_length=80)
-    email: str | None = Field(default=None, max_length=120)
+    """Identity is supplied exclusively by the authenticated account."""
+
     text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def strip_text(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class ExamSummary(BaseModel):

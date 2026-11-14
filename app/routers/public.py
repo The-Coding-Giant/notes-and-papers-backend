@@ -14,7 +14,7 @@ from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.deps import CurrentUser, get_optional_user, get_token_user
+from app.core.deps import CurrentUser, get_current_user, get_optional_user, get_token_user
 from app.core.errors import ApiError
 from app.core.ratelimit import rate_limit
 from app.core.security import TokenUser
@@ -38,8 +38,8 @@ from app.db.session import get_session, get_session_factory
 from app.schemas import public as S
 from app.services import notify
 from app.services.chat import (
-    append_guest_message,
-    find_guest_conversation,
+    append_user_message,
+    find_user_conversation,
     load_conversation_messages,
 )
 from app.services.filesend import file_response
@@ -527,13 +527,13 @@ async def download_note(slug: str, inline: bool = False, session: AsyncSession =
 
 
 @router.post("/contact", response_model=S.ReportOut, status_code=201, dependencies=[Depends(rate_limit("contact", 30, 3600))])
-async def contact(body: S.ContactIn, session: AsyncSession = Depends(get_session)):
-    """Contact form messages feed directly into the unified 1-on-1 support chat (one thread per email)."""
-    conv, _ = await append_guest_message(
+async def contact(body: S.ContactIn, session: AsyncSession = Depends(get_session), user: CurrentUser = Depends(get_current_user)):
+    """Contact messages belong to the signed-in account, regardless of submitted identity fields."""
+    conv, _ = await append_user_message(
         session,
-        guest_id=None,
-        email=str(body.email),
-        name=body.name,
+        user_id=user.id,
+        email=user.email,
+        name=user.display_name,
         text=body.message,
     )
     return S.ReportOut(id=str(conv.id), status="open")
@@ -541,23 +541,19 @@ async def contact(body: S.ContactIn, session: AsyncSession = Depends(get_session
 
 @router.get("/chat", response_model=S.GuestChatStateOut, dependencies=[Depends(rate_limit("chat_read", 240, 60))])
 async def get_guest_chat(
-    guest_id: str | None = Query(default=None, max_length=120),
-    email: str | None = Query(default=None, max_length=120),
     mark_read: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(get_current_user),
 ):
-    """Fetch the single 1-on-1 chat history for the active user or anonymous browser guest."""
-    target_email = (user.email if user and user.email else None) or email
-    conv = await find_guest_conversation(session, guest_id=guest_id, email=target_email)
+    """Fetch only the authenticated account's conversation."""
+    conv = await find_user_conversation(session, user.id, lock=mark_read)
     if conv is None:
         return S.GuestChatStateOut()
 
+    msgs = await load_conversation_messages(session, conv.id)
     if mark_read and conv.unread_by_guest > 0:
         conv.unread_by_guest = 0
         await session.commit()
-
-    msgs = await load_conversation_messages(session, conv.id)
     return S.GuestChatStateOut(
         conversation_id=conv.id,
         guest_name=conv.guest_name,
@@ -579,16 +575,14 @@ async def get_guest_chat(
 async def send_guest_chat_message(
     body: S.GuestSendMessageIn,
     session: AsyncSession = Depends(get_session),
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(get_current_user),
 ):
-    """Send a chat message from a guest or signed-in user into their single support conversation."""
-    target_email = (user.email if user and user.email else None) or body.email
-    target_name = body.name or (user.display_name if user else None)
-    conv, msgs = await append_guest_message(
+    """Send using the account identity supplied by authentication, never by the browser."""
+    conv, msgs = await append_user_message(
         session,
-        guest_id=body.guest_id,
-        email=target_email,
-        name=target_name,
+        user_id=user.id,
+        email=user.email,
+        name=user.display_name,
         text=body.text,
     )
     return S.GuestChatStateOut(
@@ -610,13 +604,10 @@ async def send_guest_chat_message(
 
 @router.post("/chat/read", status_code=204, dependencies=[Depends(rate_limit("chat_read", 120, 60))])
 async def mark_guest_chat_read(
-    guest_id: str | None = Query(default=None, max_length=120),
-    email: str | None = Query(default=None, max_length=120),
     session: AsyncSession = Depends(get_session),
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(get_current_user),
 ):
-    target_email = (user.email if user and user.email else None) or email
-    conv = await find_guest_conversation(session, guest_id=guest_id, email=target_email)
+    conv = await find_user_conversation(session, user.id, lock=True)
     if conv and conv.unread_by_guest > 0:
         conv.unread_by_guest = 0
         await session.commit()
@@ -624,14 +615,10 @@ async def mark_guest_chat_read(
 
 @router.get("/contact/my", response_model=list[S.UserSupportMessage], dependencies=[Depends(rate_limit("contact_my", 60, 3600))])
 async def get_my_contact_messages(
-    email: str | None = Query(default=None, max_length=120),
     session: AsyncSession = Depends(get_session),
-    user: CurrentUser | None = Depends(get_optional_user),
+    user: CurrentUser = Depends(get_current_user),
 ):
-    target_email = (user.email if user else None) or (email.strip() if email else None)
-    if not target_email or "@" not in target_email:
-        return []
-    conv = await find_guest_conversation(session, guest_id=None, email=target_email)
+    conv = await find_user_conversation(session, user.id)
     if not conv:
         return []
     msgs = await load_conversation_messages(session, conv.id)

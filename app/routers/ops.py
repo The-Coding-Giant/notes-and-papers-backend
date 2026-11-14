@@ -18,6 +18,7 @@ from app.core.errors import ApiError
 from app.core.ratelimit import rate_limit
 from app.db.models import Event, Job, RunStatus
 from app.db.session import get_session, get_session_factory
+from app.services.insights import ranked_downloads, ranked_searches
 from app.services.revalidate import revalidate
 
 log = logging.getLogger(__name__)
@@ -25,7 +26,7 @@ public = APIRouter()
 admin = APIRouter(dependencies=[Depends(require_admin)])
 
 EventType = Literal[
-    "page_view", "search", "result_click", "resource_view", "download_attempt", "download_success",
+    "page_view", "search", "result_click", "resource_view", "download_attempt",
     "login_required", "login", "signup",
 ]
 
@@ -68,21 +69,21 @@ async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncS
         """select to_char(date_trunc('day', created_at), 'YYYY-MM-DD') as day, type, count(*) as n from events
            where created_at >= :since group by 1, 2 order by 1"""
     )
+    # SearchLog records completed first-page searches, excluding autocomplete and pagination.
+    totals["search"] = (await session.execute(
+        text("select count(*) from search_logs where created_at >= :since"), {"since": since},
+    )).scalar_one()
+    daily = [row for row in daily if row["type"] != "search"]
+    daily += await rows(
+        """select to_char(date_trunc('day', created_at), 'YYYY-MM-DD') as day, 'search' as type, count(*) as n
+           from search_logs where created_at >= :since group by 1 order by 1"""
+    )
     top_pages = await rows(
         """select path, count(*) as n from events where type = 'page_view' and created_at >= :since and path is not null
            group by 1 order by n desc limit 15"""
     )
-    top_searches = await rows(
-        """select lower(query) as query, count(*) as n from events where type = 'search' and created_at >= :since and query is not null
-           group by 1 order by n desc limit 15"""
-    )
-    top_papers = await rows(
-        """select p.slug, p.title, count(*) filter (where e.type = 'resource_view') as views,
-                  count(*) filter (where e.type = 'download_attempt') as attempts,
-                  count(*) filter (where e.type = 'download_success') as downloads
-           from events e join papers p on p.id = e.paper_id where e.created_at >= :since
-           group by 1, 2 order by count(*) desc limit 15"""
-    )
+    top_searches = [{**row, "n": row["count"]} for row in await ranked_searches(session, days)]
+    top_papers = await ranked_downloads(session, days)
     sessions = (await session.execute(text("select count(distinct session_id) from events where created_at >= :since"), {"since": since})).scalar_one()
     funnel = [
         {"step": "Resource views", "n": totals.get("resource_view", 0)},
@@ -346,7 +347,10 @@ async def system_status(session: AsyncSession = Depends(get_session)):
     gh = bool(s.github_token_dispatch and s.github_repo)
     out.append(_check("Integrations", "Email alerts (Resend)", "ok" if s.resend_api_key else "info", "configured" if s.resend_api_key else "not set (optional)"))
     out.append(_check("Integrations", "GitHub dispatch (Run now)", "ok" if gh else "info", "configured" if gh else "not set (optional)"))
-    out.append(_check("Integrations", "Search Console", "ok" if s.google_sc_credentials_json else "info", "configured" if s.google_sc_credentials_json else "not set (optional)"))
+    sc_ready = bool(s.google_sc_credentials_json and s.google_sc_site_url)
+    out.append(_check("Integrations", "Search Console", "ok" if sc_ready else "warn",
+                      "credentials and property configured" if sc_ready else "not connected: Google indexing/performance cannot be checked",
+                      "" if sc_ready else "Set GOOGLE_SC_CREDENTIALS_JSON and GOOGLE_SC_SITE_URL on this backend and in GitHub Actions secrets; grant the service account property access"))
 
     # daily sync + search metadata
     last = (await session.execute(select(Job).where(Job.type == "daily_sync", Job.status.in_([RunStatus.succeeded, RunStatus.partial, RunStatus.failed])).order_by(Job.created_at.desc()).limit(1))).scalar_one_or_none()

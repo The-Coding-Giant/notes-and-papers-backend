@@ -39,3 +39,5 @@
   2. **Pure Chat Messaging Without Tickets:** Eliminated `open`/`resolved` ticket state from live chats. Unread visibility uses explicit integer counters `unread_by_admin` and `unread_by_guest` updated atomically on message send/read.
   3. **Unified Intake:** `POST /api/v1/contact` delegates directly to `append_guest_message`, ensuring `/contact` page form submissions appear smoothly inside the same 1-on-1 chat inbox.
 
+- **2026-11-14 SEO evidence follow-up:** Exact reviewed JEE booklet question matches establish six dates; three reviewed subject banks are practice material. Leave eight Army/one RTU year warnings until evidence exists. Add admin-only Google URL Inspection for individual tracked URLs; map only known verdicts, preserve status on unavailable/API errors, rate-limit and audit checks. No automatic bulk inspection or indexing requests. Search Console is confirmed unconfigured; see `docs/SEO-REPAIR.md` and the applied reports. These changes supersede older statements that all 18 records are unverifiable.
+

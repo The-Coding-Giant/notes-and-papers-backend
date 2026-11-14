@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 
+from app.scrape.metadata import recover_metadata
+
 MONTHS = {
     "jan": "Jan", "january": "Jan", "feb": "Feb", "february": "Feb", "mar": "Mar", "march": "Mar", "apr": "Apr",
     "april": "Apr", "may": "May", "jun": "Jun", "june": "Jun", "jul": "Jul", "july": "Jul", "aug": "Aug",
@@ -154,7 +156,8 @@ class ExamMeta:
 def parse_exam_slug(slug: str) -> ExamMeta:
     """Light extraction from names like neet-question-paper-sushrut-code-50-hindi-medium-with-answer-21-jun-2026."""
     t = split_slug(slug)
-    year = find_year(t)
+    recovered = recover_metadata(slug, "", "question_paper")
+    year = find_year(t) or recovered.get("year")
     month = day = None
     for i, tok in enumerate(t):
         if tok in MONTHS:
@@ -162,7 +165,7 @@ def parse_exam_slug(slug: str) -> ExamMeta:
             if i > 0 and t[i - 1].isdigit() and 1 <= int(t[i - 1]) <= 31:
                 day = int(t[i - 1])
             break
-    exam_date = None
+    exam_date = recovered["exam_date"].isoformat() if recovered.get("exam_date") else None
     if year and month and day:
         exam_date = f"{year:04d}-{MONTH_NUM[month]:02d}-{day:02d}"
     language = "Hindi" if "hindi" in t or ("hm" in t) else "English" if "english" in t or ("em" in t and "medium" in t) else None
@@ -177,7 +180,7 @@ def classify_resource(section: str, title: str) -> str:
     for needle, kind in (("MOCK", "mock_test"), ("SYLLABUS", "syllabus"), ("NOTES", "notes")):
         if needle in sec:
             return kind
-    for needle, kind in (("MOCK", "mock_test"), ("SYLLABUS", "syllabus")):
+    for needle, kind in (("MOCK", "mock_test"), ("SAMPLE PAPER", "mock_test"), ("SAMPLE-PAPER", "mock_test"), ("SYLLABUS", "syllabus")):
         if needle in ttl:
             return kind
     if "ANSWER KEY" in ttl.replace("-", " ") and "QUESTION" not in ttl and "PAPER" not in ttl:

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.deps import CurrentUser, require_admin, require_staff
 from app.core.errors import ApiError
+from app.core.ratelimit import rate_limit
 from app.core.text import slugify
 from app.db.models import (
     AuditLog,
@@ -28,7 +29,6 @@ from app.db.models import (
     ChatMessage,
     Course,
     CrawlRun,
-    Download,
     Event,
     File,
     Job,
@@ -51,9 +51,10 @@ from app.db.models import (
 from app.db.session import get_session
 from app.schemas import admin as A
 from app.schemas.public import Paginated
-from app.services import covers, github
+from app.services import covers, github, seo
 from app.services.chat import load_conversation_messages
 from app.services.filesend import file_response
+from app.services.insights import ranked_downloads, ranked_searches
 from app.services.revalidate import Impact, publish_impact
 from app.services.storage import asigned_url
 
@@ -534,13 +535,13 @@ async def get_chat_detail(
     mark_read: bool = Query(default=True),
     session: AsyncSession = Depends(get_session),
 ):
-    conv = await session.get(ChatConversation, conversation_id)
+    conv = await session.get(ChatConversation, conversation_id, with_for_update=True if mark_read else None)
     if conv is None:
         raise ApiError(404, "Conversation not found")
+    msgs = await load_conversation_messages(session, conv.id)
     if mark_read and (conv.unread_by_admin or 0) > 0:
         conv.unread_by_admin = 0
         await session.commit()
-    msgs = await load_conversation_messages(session, conv.id)
     return A.AdminChatDetailOut(
         **_chat_summary(conv).model_dump(),
         messages=[
@@ -562,7 +563,7 @@ async def reply_to_chat(
     session: AsyncSession = Depends(get_session),
     actor: CurrentUser = Depends(require_staff),
 ):
-    conv = await session.get(ChatConversation, conversation_id)
+    conv = await session.get(ChatConversation, conversation_id, with_for_update=True)
     if conv is None:
         raise ApiError(404, "Conversation not found")
 
@@ -592,7 +593,7 @@ async def mark_chat_read(
     conversation_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
 ):
-    conv = await session.get(ChatConversation, conversation_id)
+    conv = await session.get(ChatConversation, conversation_id, with_for_update=True)
     if conv and (conv.unread_by_admin or 0) > 0:
         conv.unread_by_admin = 0
         await session.commit()
@@ -604,7 +605,7 @@ async def delete_chat(
     session: AsyncSession = Depends(get_session),
     actor: CurrentUser = Depends(require_staff),
 ):
-    conv = await session.get(ChatConversation, conversation_id)
+    conv = await session.get(ChatConversation, conversation_id, with_for_update=True)
     if conv is None:
         raise ApiError(404, "Conversation not found")
     await audit(session, actor, "chat.delete", "chat_conversation", conv.id, {"guest_key": conv.guest_key})
@@ -924,12 +925,15 @@ async def overview(days: int = Query(default=30, ge=7, le=90), session: AsyncSes
         "notes_pending": await count(Note.status == PaperStatus.pending_review, col=Note.id),
         "users_total": await count(col=Profile.id),
         "chats_unread": await count(ChatConversation.unread_by_admin > 0, col=ChatConversation.id),
-        "chats_open": await count(ChatConversation.status == "open", col=ChatConversation.id),
+        # One-to-one conversations have no ticket status; retain the KPI key for existing clients.
+        "chats_open": await count(col=ChatConversation.id),
         "indexed_pages": await count(SeoPage.indexed.is_(True), col=SeoPage.url),
         "tracked_pages": await count(col=SeoPage.url),
     }
     return {
         "kpis": kpis,
+        "top_downloads": await ranked_downloads(session, days, limit=10),
+        "top_searches": await ranked_searches(session, days, limit=10),
         "last_run": _run_out(last_run[0], last_run[1]).model_dump(mode="json") if last_run else None,
         "charts": {
             "new_papers": await _daily(session, Paper.created_at, [], days),
@@ -941,43 +945,18 @@ async def overview(days: int = Query(default=30, ge=7, le=90), session: AsyncSes
 
 @router.get("/insights/searches", dependencies=admin_only)
 async def top_searches(days: int = Query(default=7, ge=1, le=90), limit: int = Query(default=50, ge=1, le=200), session: AsyncSession = Depends(get_session)):
-    since = _now() - timedelta(days=days)
-    q = func.lower(SearchLog.query)
-    rows = (
-        await session.execute(
-            select(q, func.count().label("n"), func.avg(SearchLog.results_count))
-            .where(SearchLog.created_at >= since, SearchLog.query.is_not(None)).group_by(q).order_by(func.count().desc()).limit(limit)
-        )
-    ).all()
-    return [{"query": r[0], "count": r[1], "avg_results": round(float(r[2] or 0), 1)} for r in rows]
+    return await ranked_searches(session, days, limit)
 
 
 @router.get("/insights/no-results", dependencies=admin_only)
 async def no_results(days: int = Query(default=30, ge=1, le=180), limit: int = Query(default=50, ge=1, le=200), session: AsyncSession = Depends(get_session)):
     """Zero-result queries = content gaps."""
-    since = _now() - timedelta(days=days)
-    q = func.lower(SearchLog.query)
-    rows = (
-        await session.execute(
-            select(q, func.count().label("n"), func.max(SearchLog.created_at))
-            .where(SearchLog.created_at >= since, SearchLog.results_count == 0, SearchLog.query.is_not(None))
-            .group_by(q).order_by(func.count().desc()).limit(limit)
-        )
-    ).all()
-    return [{"query": r[0], "count": r[1], "last_seen": r[2]} for r in rows]
+    return await ranked_searches(session, days, limit, only_no_results=True)
 
 
 @router.get("/insights/downloads", dependencies=admin_only)
 async def top_downloads(days: int = Query(default=30, ge=1, le=180), limit: int = Query(default=50, ge=1, le=200), session: AsyncSession = Depends(get_session)):
-    since = _now() - timedelta(days=days)
-    rows = (
-        await session.execute(
-            select(Paper.slug, Paper.title, func.count(Download.id).label("n"))
-            .join(Download, Download.paper_id == Paper.id).where(Download.created_at >= since)
-            .group_by(Paper.id).order_by(func.count(Download.id).desc()).limit(limit)
-        )
-    ).all()
-    return [{"slug": r[0], "title": r[1], "downloads": r[2]} for r in rows]
+    return await ranked_downloads(session, days, limit)
 
 
 @router.get("/seo/overview", dependencies=admin_only)
@@ -988,11 +967,57 @@ async def seo_overview(session: AsyncSession = Depends(get_session)):
                 func.count(), func.count().filter(SeoPage.indexed.is_(True)), func.count().filter(SeoPage.indexed.is_(False)),
                 func.coalesce(func.sum(SeoPage.clicks), 0), func.coalesce(func.sum(SeoPage.impressions), 0),
                 func.count().filter(func.cardinality(SeoPage.issues) > 0), func.max(SeoPage.last_checked),
+                func.count().filter(SeoPage.indexed.is_(None)), func.count(SeoPage.impressions),
             )
         )
     ).one()
-    return {"pages": r[0], "indexed": r[1], "not_indexed": r[2], "clicks": int(r[3]), "impressions": int(r[4]),
-            "pages_with_issues": r[5], "last_synced": r[6]}
+    sc = await seo.search_console_status(session)
+    audit_state = await session.get(Setting, seo.PAGE_AUDIT_STATE)
+    last_audited = audit_state.value.get("last_audited") if audit_state and isinstance(audit_state.value, dict) else r[6]
+    has_performance = r[8] > 0 or sc.get("status") == "ok"
+    return {"pages": r[0], "indexed": r[1], "not_indexed": r[2],
+            "unknown": r[7], "pages_with_metrics": r[8],
+            "clicks": int(r[3]) if has_performance else None,
+            "impressions": int(r[4]) if has_performance else None,
+            "pages_with_issues": r[5], "last_synced": sc.get("last_success"),
+            "last_audited": last_audited, "search_console": sc}
+
+
+@router.post("/seo/refresh", dependencies=admin_only)
+async def refresh_seo_issues(session: AsyncSession = Depends(get_session)):
+    return {"pages": await seo.refresh_page_issues(session)}
+
+
+@router.post("/seo/sync", dependencies=admin_only)
+async def sync_seo_metrics(session: AsyncSession = Depends(get_session)):
+    result = await seo.sync_search_console(session)
+    if "skipped" in result:
+        raise ApiError(503, result["skipped"])
+    if "error" in result:
+        raise ApiError(502, result["error"])
+    return result
+
+
+@router.post("/seo/inspect", dependencies=[Depends(rate_limit("seo_inspect", 30, 60))])
+async def inspect_seo_url(
+    body: A.SeoInspectIn, actor: CurrentUser = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+):
+    page = await session.get(SeoPage, body.url)
+    if page is None:
+        raise ApiError(404, "Tracked page not found")
+    settings = get_settings()
+    if not (settings.google_sc_credentials_json and settings.google_sc_site_url):
+        raise ApiError(503, "Connect Search Console credentials and property before checking indexing")
+    try:
+        result = await seo.inspect_index_status(session, page)
+    except Exception:  # noqa: BLE001 - retain previous status on credential/quota/API errors
+        raise ApiError(502, "Google URL Inspection failed. Check credentials, property access and quota.") from None
+    if not result["checked"]:
+        raise ApiError(502, "Google returned no indexing verdict; the existing status was preserved")
+    await audit(session, actor, "seo.inspect", "seo_page", body.url, {"indexed": result["indexed"], "verdict": result["verdict"]})
+    await session.commit()
+    return result
 
 
 @router.get("/seo/pages", dependencies=admin_only)
@@ -1000,21 +1025,33 @@ async def seo_pages(
     sort: Literal["clicks", "impressions", "position", "ctr"] = "clicks",
     order: Literal["asc", "desc"] = "desc",
     page_type: str | None = None, indexed: bool | None = None,
+    q: str | None = Query(default=None, max_length=300),
+    issue: str | None = Query(default=None, max_length=80),
+    index_status: Literal["indexed", "not_indexed", "unknown"] | None = None,
     page: int = Query(default=1, ge=1), size: int = Query(default=50, ge=1, le=200),
     session: AsyncSession = Depends(get_session),
 ):
-    q = select(SeoPage)
+    stmt = select(SeoPage)
     if page_type:
-        q = q.where(SeoPage.page_type == page_type)
+        stmt = stmt.where(SeoPage.page_type == page_type)
     if indexed is not None:
-        q = q.where(SeoPage.indexed.is_(indexed))
-    total = (await session.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
+        stmt = stmt.where(SeoPage.indexed.is_(indexed))
+    if q and q.strip():
+        stmt = stmt.where(SeoPage.url.ilike(f"%{q.strip()}%"))
+    if issue:
+        stmt = stmt.where(SeoPage.issues.any(issue))
+    if index_status:
+        stmt = stmt.where(SeoPage.indexed.is_({"indexed": True, "not_indexed": False, "unknown": None}[index_status]))
+    total = (await session.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     col = getattr(SeoPage, sort)
     off, lim = _page(page, size)
-    rows = (await session.execute(q.order_by((col.asc() if order == "asc" else col.desc()).nulls_last()).limit(lim).offset(off))).scalars().all()
+    rows = (await session.execute(stmt.order_by((col.asc() if order == "asc" else col.desc()).nulls_last(), SeoPage.url).limit(lim).offset(off))).scalars().all()
+    slugs = [p.url.rstrip("/").rsplit("/", 1)[-1] for p in rows if p.page_type == "paper"]
+    paper_ids = dict((await session.execute(select(Paper.slug, Paper.id).where(Paper.slug.in_(slugs)))).all()) if slugs else {}
     items = [{"url": p.url, "page_type": p.page_type, "indexed": p.indexed, "clicks": p.clicks, "impressions": p.impressions,
               "ctr": float(p.ctr) if p.ctr is not None else None, "position": float(p.position) if p.position is not None else None,
-              "issues": p.issues, "last_checked": p.last_checked} for p in rows]
+              "issues": p.issues, "last_checked": p.last_checked,
+              "paper_id": paper_ids.get(p.url.rstrip("/").rsplit("/", 1)[-1]) if p.page_type == "paper" else None} for p in rows]
     return {"items": items, "total": total, "page": page, "size": size}
 
 

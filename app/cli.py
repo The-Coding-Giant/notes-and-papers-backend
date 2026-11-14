@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 from sqlalchemy import text
 
@@ -70,6 +72,23 @@ async def cmd_seo_sync(_) -> int:
         print(f"page issues refreshed for {n} pages")
         sc = await seo.sync_search_console(s)
         print(f"search console: {sc}")
+    return 1 if "error" in sc else 0
+
+
+async def cmd_repair_metadata(args) -> int:
+    from app.services.metadata_repair import repair_metadata
+
+    async with db.get_session_factory()() as session:
+        if not args.apply:
+            await session.execute(text("set transaction read only"))
+        repairs = await repair_metadata(session, apply=args.apply)
+        report = {"applied": args.apply, "count": len(repairs), "repairs": repairs}
+        out = Path("data/reports") / f"metadata-repair-{'applied' if args.apply else 'preview'}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, default=str, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"{'Applied' if args.apply else 'Planned'} {len(repairs)} evidenced metadata repairs; report: {out}")
+        if args.apply:
+            print(f"SEO page audit refreshed: {await seo.refresh_page_issues(session)} pages")
     return 0
 
 
@@ -426,6 +445,8 @@ def main(argv: list[str] | None = None) -> int:
     br.add_argument("--dry-run", action="store_true", help="write previews to data/branded-preview/ and change nothing")
     br.add_argument("--workers", type=int, help="parallel downloads (default BRAND_WORKERS)")
     sm = sub.add_parser("seo-meta", help="write SEO title/description/keywords for papers that have none")
+    repair = sub.add_parser("repair-metadata", help="preview evidenced year/kind repairs (no changes unless --apply)")
+    repair.add_argument("--apply", action="store_true", help="apply the reviewed repairs and refresh page issues")
     sm.add_argument("--force", action="store_true", help="rebuild all, overwriting edited metadata")
     sy = sub.add_parser("sync", help="the daily job: scrape, import, flag missing, SEO metadata, brand a batch, refresh the website")
     sy.add_argument("site", choices=["uoronline", "rtuonline", "pyqonline", "rajasthanboard", "all"], nargs="?", default="all")
@@ -454,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     setup_logging()
     handler = {
+        "repair-metadata": cmd_repair_metadata,
         "run": cmd_run, "seo-sync": cmd_seo_sync, "digest": cmd_digest, "weekly-report": cmd_weekly,
         "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
     }[args.cmd]

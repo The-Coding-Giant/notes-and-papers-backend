@@ -32,6 +32,7 @@ from app.db.models import (
     University,
 )
 from app.ingest.seo_meta import fill_seo_meta
+from app.scrape.metadata import recover_metadata
 from app.scrape.output import read_site
 from app.scrape.text import slugify, smart_title
 
@@ -157,6 +158,7 @@ def _better_title(r: dict[str, Any]) -> str:
 
 
 def _paper_row(r: dict[str, Any]) -> dict[str, Any]:
+    recovered = recover_metadata(r["slug"], r["title"], r["kind"])
     exam_date = None
     if r.get("exam_date"):
         try:
@@ -168,12 +170,12 @@ def _paper_row(r: dict[str, Any]) -> dict[str, Any]:
         "original_pdf_url": r["pdf_url"],
         "title": _better_title(r),
         "slug": r["slug"],
-        "year": r["year"],
+        "year": r["year"] or recovered.get("year"),
         "session": r["session"],
         "paper_code": r["paper_code"],
-        "kind": r["kind"] if r["kind"] != "solution" else "solution",
+        "kind": recovered.get("kind", r["kind"]),
         "language": r["language"],
-        "exam_date": exam_date,
+        "exam_date": exam_date or recovered.get("exam_date"),
         "tags": r["tags"],
         "source_hash": None,
         "missing_from_source": False,

@@ -9,7 +9,7 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import quote
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +21,7 @@ from app.db.models import (
     Paper,
     RightsStatus,
     SeoPage,
+    Setting,
     Subject,
     Term,
     University,
@@ -38,6 +39,8 @@ YEARLESS_KINDS = {"syllabus", "notes", "mock_test"}
 # A subject page that lists a single paper only repeats that paper's page, so the site marks it noindex and leaves it out of the sitemap.
 MIN_PAPERS_FOR_SUBJECT_PAGE = 2
 STORAGE_FREE_TIER_BYTES = 10 * 1024**3  # Backblaze B2 free tier: 10 GB
+SEARCH_CONSOLE_STATE = "seo_search_console_sync"
+PAGE_AUDIT_STATE = "seo_page_audit"
 
 
 def _now() -> datetime:
@@ -115,6 +118,8 @@ async def refresh_page_issues(session: AsyncSession) -> int:
     for i in range(0, len(single_paper_urls), BATCH):
         await session.execute(delete(SeoPage).where(SeoPage.page_type == "subject", SeoPage.url.in_(single_paper_urls[i : i + BATCH])))
     await session.execute(delete(SeoPage).where(SeoPage.last_checked < now, func.cardinality(SeoPage.issues) > 0))
+    stmt = insert(Setting).values(key=PAGE_AUDIT_STATE, value={"last_audited": now.isoformat(), "pages": len(rows)})
+    await session.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": stmt.excluded.value}))
     await session.commit()
     return len(rows)
 
@@ -130,7 +135,31 @@ def _page_type(url: str) -> str:
         return {1: "exams", 2: "exam", 3: "paper"}.get(len(parts), "other")
     if parts[0] == "universities":
         return {1: "universities", 2: "university", 3: "course", 4: "term", 5: "subject"}.get(len(parts), "other")
+    if parts[0] == "rajasthanboard":
+        return "board" if len(parts) == 1 else "subject" if len(parts) == 3 else "term"
     return "other"
+
+
+async def search_console_status(session: AsyncSession) -> dict:
+    settings = get_settings()
+    saved = await session.get(Setting, SEARCH_CONSOLE_STATE)
+    state = saved.value if saved and isinstance(saved.value, dict) else {}
+    configured = bool(settings.google_sc_credentials_json and settings.google_sc_site_url)
+    return {
+        **state,
+        "configured": configured,
+        "credentials_configured": bool(settings.google_sc_credentials_json),
+        "property_configured": bool(settings.google_sc_site_url),
+        "status": state.get("status", "not_synced") if configured else "not_configured",
+    }
+
+
+async def _save_search_console_status(session: AsyncSession, **changes) -> None:
+    saved = await session.get(Setting, SEARCH_CONSOLE_STATE)
+    state = saved.value if saved and isinstance(saved.value, dict) else {}
+    stmt = insert(Setting).values(key=SEARCH_CONSOLE_STATE, value={**state, **changes})
+    await session.execute(stmt.on_conflict_do_update(index_elements=["key"], set_={"value": stmt.excluded.value}))
+    await session.commit()
 
 
 def _fetch_search_console(creds_json: str, site: str, start: date, end: date) -> list[dict]:
@@ -157,12 +186,54 @@ def _fetch_search_console(creds_json: str, site: str, start: date, end: date) ->
         start_row += 25000
 
 
+def _inspect_google_url(creds_json: str, site: str, url: str) -> dict:
+    from google.auth.transport.requests import AuthorizedSession
+    from google.oauth2 import service_account
+
+    creds = service_account.Credentials.from_service_account_info(
+        json.loads(creds_json), scopes=["https://www.googleapis.com/auth/webmasters.readonly"],
+    )
+    with AuthorizedSession(creds) as client:
+        response = client.post(
+            "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
+            json={"inspectionUrl": url, "siteUrl": site}, timeout=45,
+        )
+        response.raise_for_status()
+        return response.json().get("inspectionResult", {}).get("indexStatusResult", {})
+
+
+async def inspect_index_status(session: AsyncSession, page: SeoPage) -> dict:
+    settings = get_settings()
+    result = await asyncio.to_thread(
+        _inspect_google_url, settings.google_sc_credentials_json, settings.google_sc_site_url, page.url,
+    )
+    verdict = result.get("verdict")
+    # IndexStatusResult verdicts are distinct from robots/indexing permission alone.
+    # An absent/reserved verdict must not erase previous evidence or invent a failure.
+    indexed = {"PASS": True, "FAIL": False, "NEUTRAL": False}.get(verdict)
+    if indexed is None:
+        return {"checked": False, "url": page.url, "verdict": verdict}
+    page.indexed = indexed
+    page.last_checked = _now()
+    await session.commit()
+    return {"checked": True, "url": page.url, "indexed": indexed, "verdict": verdict,
+            "coverage": result.get("coverageState"), "last_crawl": result.get("lastCrawlTime")}
+
+
 async def sync_search_console(session: AsyncSession, days: int = 28) -> dict:
     s = get_settings()
     if not (s.google_sc_credentials_json and s.google_sc_site_url):
+        await _save_search_console_status(session, status="not_configured", last_attempt=_now().isoformat())
         return {"skipped": "GOOGLE_SC_CREDENTIALS_JSON / GOOGLE_SC_SITE_URL not configured"}
-    end = date.today() - timedelta(days=3)  # Search Console data lags by ~2-3 days
-    rows = await asyncio.to_thread(_fetch_search_console, s.google_sc_credentials_json, s.google_sc_site_url, end - timedelta(days=days), end)
+    end = datetime.now(UTC).date() - timedelta(days=3)  # Search Console data lags by ~2-3 days
+    start = end - timedelta(days=days - 1)  # Both API date boundaries are inclusive.
+    try:
+        rows = await asyncio.to_thread(_fetch_search_console, s.google_sc_credentials_json, s.google_sc_site_url, start, end)
+    except Exception:  # noqa: BLE001 - preserve previous metrics and expose a safe setup/actionable error to admins
+        log.exception("Search Console sync failed")
+        message = "Search Console sync failed. Check service-account credentials, property access and API enablement."
+        await _save_search_console_status(session, status="error", last_attempt=_now().isoformat(), error=message)
+        return {"error": message}
     now = _now()
     values = [
         {
@@ -173,6 +244,9 @@ async def sync_search_console(session: AsyncSession, days: int = 28) -> dict:
         }
         for r in rows
     ]
+    # Do not keep metrics from an older reporting window on URLs absent from this response.
+    # Absence of a performance row still does not prove that a URL is not indexed.
+    await session.execute(update(SeoPage).values(clicks=None, impressions=None, ctr=None, position=None))
     for i in range(0, len(values), BATCH):
         stmt = insert(SeoPage).values(values[i : i + BATCH])
         await session.execute(stmt.on_conflict_do_update(
@@ -181,6 +255,10 @@ async def sync_search_console(session: AsyncSession, days: int = 28) -> dict:
             | {"indexed": func.coalesce(stmt.excluded.indexed, SeoPage.indexed)},
         ))
     await session.commit()
+    await _save_search_console_status(
+        session, status="ok", last_attempt=now.isoformat(), last_success=now.isoformat(),
+        period_start=start.isoformat(), period_end=end.isoformat(), pages=len(values), error=None,
+    )
     return {"pages": len(values)}
 
 

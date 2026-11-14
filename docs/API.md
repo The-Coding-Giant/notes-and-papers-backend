@@ -44,9 +44,24 @@ Moderator or admin: `review-queue`, `uploads`, `notes` (list, publish/unpublish/
 Admin only: `overview`, `sources` (CRUD, `/run`, `/test`), `runs`, `courses`/`subjects` (write), `insights/{searches,no-results,downloads}`,
 `seo/{overview,pages,issues}`, `users`, `settings`, `audit-log`.
 
+## Activity rankings
+
+`GET /admin/overview?days=7|30|90` includes `top_downloads` and `top_searches` (top 10). The dedicated Insights and Analytics pages show up to 15 rows per ranking. All require an admin account.
+
+- `/admin/insights/downloads?days=30&limit=15`: papers ranked by server-recorded `download_success` events in the selected period. Each row contains `slug`, `title`, canonical `path`, `downloads`, `views` and `attempts`. Views/clicks alone do not qualify a paper. PDF previews are not downloads.
+- `/admin/insights/searches?days=30&limit=15`: normalized search terms ranked by count, with `avg_results`, `no_results` and `last_seen`. Case/whitespace variants are grouped; blank/filter-only terms are excluded from this list.
+- `/admin/insights/no-results`: the same normalization, restricted to requests returning zero results.
+- `/admin/analytics`: rankings share the same sources as Insights. Search totals and daily search charts count `search_logs`, including filter-only searches, rather than adding browser search events.
+
+Counts represent available recorded actions, not unique students or proof of a completed file transfer to disk. Server download events are recorded when a PDF response or signed download link is supplied; browser `/events` requests cannot create `download_success` events. No historical totals are estimated from view counts or the legacy `downloads` table. Search logging excludes autocomplete (`size=1`) and subsequent result pages.
+
 Rules enforced by the API: enabling `uoronline`/`pyqonline` or turning `respect_robots` off needs
 `permission_confirmed: true` and a `permission_note`; only admins change `rights_status`; a paper needs a subject before it can be
 published; admins cannot demote or ban themselves. Every mutation writes `audit_log`; publish/unpublish/edit revalidate the site.
+
+## SEO checks (admin only)
+
+SEO actions (admin only): `POST /admin/seo/refresh` audits local page metadata; `POST /admin/seo/sync` imports Search Console performance. `POST /admin/seo/inspect {url}` checks a tracked URL against Google URL Inspection and returns `{checked,url,indexed,verdict,coverage,last_crawl}`. It returns 503 for missing configuration, 404 for an untracked URL, and 502 for API failures or unavailable verdicts, preserving previous indexing evidence. The inspection action is limited to 30 requests/minute/IP and writes an audit entry. See `docs/SEO-REPAIR.md` for setup and evidence.
 
 ## Internal (`X-Internal-Token: $INTERNAL_API_TOKEN`)
 

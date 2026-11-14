@@ -134,3 +134,4 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 |---|---|---|---|
 | `POST` | `/revalidate` | `internal_api_token` | Invokes Next.js frontend on-demand tag revalidation. |
 | `POST` | `/indexnow` | `internal_api_token` | Submits modified paper URLs to Bing / Yandex via IndexNow API. |
+- **SEO follow-up:** `POST /api/v1/admin/seo/inspect {url}` requires admin and configured Search Console, accepts only a tracked URL, returns `{checked,url,indexed,verdict,coverage,last_crawl}`. Known verdicts audited; errors preserve status. See `docs/API.md`.

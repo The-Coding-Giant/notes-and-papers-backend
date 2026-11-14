@@ -48,6 +48,8 @@ services:
       - { key: GOOGLE_DRIVE_CREDENTIALS_JSON, sync: false } # optional
       - { key: GOOGLE_DRIVE_FOLDER_ID, sync: false }        # optional
       # --- optional ---
+      - { key: GOOGLE_SC_CREDENTIALS_JSON, sync: false }
+      - { key: GOOGLE_SC_SITE_URL, sync: false }
       - { key: RESEND_API_KEY, sync: false }
       - { key: ALERT_EMAIL_TO, sync: false }
       - { key: GITHUB_REPO, value: The-Coding-Giant/notes-and-papers-backend }

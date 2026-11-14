@@ -46,3 +46,10 @@ node -e "fetch('https://notes-and-papers-backend.onrender.com/api/v1/contact', {
 ## 4. Read First Next Time
 `.agents/AGENTS.md`, `.agents/architecture_summary.md`, `.agents/api_registry.md`, `.agents/decisions.md`, `.agents/schema_registry.md`.
 
+## 2026-11-14 SEO follow-up (current state)
+
+- Live database: original 91 missing-year flags reduced to 9 after 82 audited corrections across two runs. Latest run `data/reports/metadata-repair-applied-20261114T170429Z.json`: six verified JEE dates (LMN A-D 2015-04-04; RST E-F 2014-04-06) and three Drug Inspector practice banks classified mock_test. Remaining: eight Army and one RTU paper without reliable dates. Exact evidence and setup: `docs/SEO-REPAIR.md`.
+- User clarified Search Console setup was **none**. Live backend reports unset; both named GitHub secrets absent. All 14,859 URLs remain unknown; never fabricate index results. Latest daily-sync jobs fail before steps; root cause unavailable with current API permissions.
+- Added admin-only tracked-URL `/seo/inspect` with Google verdict mapping, failure preservation, audit, 30/min/IP limit. Frontend per-row Check index disabled until configured; Render env names exposed. Code/UI not deployed or committed.
+- Verification: isolated PostgreSQL repair preview/apply/idempotence/custom metadata and API auth/verdict/error/audit checks passed (Google fixtures only); live read-back confirms nine warnings and nine follow-up audit rows. Ruff, frontend changed-file ESLint and TypeScript passed. Temporary scripts are removed; preserve report artifacts. Prior chat/admin-crash/activity-ranking changes remain in the worktrees.
+

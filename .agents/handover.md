@@ -1,5 +1,11 @@
 # Handover (2026-11-12, fifth pass)
 
+## Verified production release (2026-11-14; supersedes pending-deployment notes)
+
+- Backend source commit `1f28bdf` pushed to main and deployed by Render. Live readiness 200, authenticated overview 200 with rankings, SEO nine warnings/14,859 unknown index states, anonymous chat 401. No migrations required.
+- Frontend source `5c48de6` deployed on **Vercel**, deployment `dpl_6zwt2DzLozuLjbHkU94NuMTx7651` READY and aliased to `https://notesandpapers.dpdns.org`. Authenticated admin/SEO HTML and sampled assets pass; new rankings and SEO controls are visible. Anonymous admin redirects to login and chat BFF returns 401. Existing Cloudflare hosting instructions were outdated; production DNS was preserved. Frontend deployment script/notes corrected.
+- Live HTTP/SSR evidence: `data/reports/deployment-20261114/{backend,frontend}.json`. No full browser interaction test or live Google integration was performed. Search Console credentials/property remain unset; eight Army and one RTU paper still need verified dates. Local data/dupes artifacts were excluded from Git. Documentation-only follow-up uses Render's supported `[skip render]` phrase to avoid another API restart.
+
 ## 1. Operational State
 - **Production API:** Live on Render at [https://notes-and-papers-backend.onrender.com/healthz](https://notes-and-papers-backend.onrender.com/healthz) and [https://backend.notesandpapers.dpdns.org/health](https://backend.notesandpapers.dpdns.org/health) (HTTP 200 OK). Auto-deploying from `main` branch.
 - **Database Schema Revision:** `0008` (`0008_support_chat.py`) applied cleanly on Supabase PostgreSQL.

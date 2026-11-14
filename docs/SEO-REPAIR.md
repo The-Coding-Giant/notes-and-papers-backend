@@ -44,4 +44,6 @@ The admin table's **Check index** action calls `POST /admin/seo/inspect` for one
 
 ## Verification
 
+Deployment follow-up on 2026-11-14: backend source `1f28bdf` is live on Render; frontend source `5c48de6` is live on Vercel (`dpl_6zwt2DzLozuLjbHkU94NuMTx7651`, READY, production domain aliased). Authenticated live admin and SEO HTML now show the rankings and new SEO controls; sampled JS/CSS assets return 200. Anonymous admin requests redirect to login and chat requests return 401. These checks supersede earlier pending-deployment statements above. Live evidence is retained in `data/reports/deployment-20261114/`; Google remains unconfigured and nine metadata warnings remain.
+
 An isolated PostgreSQL check exercised preview/apply/idempotence, audit rows, preservation of existing/custom data, valid and invalid date handling, metadata issue refresh, missing/failed/successful/empty Search Console states, stale-metric clearing, API permissions and combined URL/issue/index filters. Frontend render checks verified honest unavailable/unknown labels and metadata/filter links. Backend Ruff, changed-file frontend lint and frontend TypeScript passed. Google responses in the isolated checks were fixtures, not a live Google integration test.

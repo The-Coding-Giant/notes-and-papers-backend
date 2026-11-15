@@ -1,5 +1,15 @@
 # Handover (2026-11-12, fifth pass)
 
+## Publishing cleanup and frontend SEO review (2026-11-15)
+
+- User explicitly keeps the outer workspace local and requests pushing both application repositories. Backend pending changes are documentation plus ignoring generated `data/ocr_skipped.json`; OCR state stays on disk, and audit reports/raw/scraped data are not pushed. No backend application/database changes are needed for the frontend mobile/SEO release. Use a documentation-only `[skip render]` commit to avoid an unnecessary API rollout.
+- Frontend SEO review and mobile changes are documented in frontend `docs/SEO-REVIEW.md`. Local verification artifacts remain under `data/reports/seo-review-20261115/` and `mobile-ui-20261115/`. Backend Ruff passed. The nine previously unverifiable years and unconfigured Search Console API are unchanged by this work.
+
+## Workspace cleanup (2026-11-15)
+
+- Removed obsolete root debug logs, scratch Cloudflare experiments, Python bytecode and regenerable frontend/backend caches; 10,484 generated files, 778.57 MiB total across the workspace. Application source, .env files, .venv/node_modules, Git history, OCR state, raw/scraped data and reports were preserved. No running Node/Python processes were found before removing build output.
+- Moved root maintenance wrappers into workspace `scripts/`. Moved `dupes_unpublished.json` into `data/reports/dupes-unpublished-20261111.json`; retained its contents. Detailed local cleanup manifest: `data/reports/workspace-cleanup-20261115.json`. Added workspace ignore rules for generated logs/bytecode. No production or database operations were performed.
+
 ## Verified production release (2026-11-14; supersedes pending-deployment notes)
 
 - Backend source commit `1f28bdf` pushed to main and deployed by Render. Live readiness 200, authenticated overview 200 with rankings, SEO nine warnings/14,859 unknown index states, anonymous chat 401. No migrations required.

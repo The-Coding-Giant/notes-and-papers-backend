@@ -14,6 +14,7 @@ legacy/output/
 data/raw/
 data/scraped/
 data/reports/
+data/ocr_skipped.json
 data/branded-preview/
 .storage/
 build/

@@ -30,6 +30,23 @@ Original first-four/last-two page text and OCR are retained in `data/reports/rem
 
 Applied and read-back verified at 17:04 UTC on 2026-11-14: nine further corrections and nine audit entries; missing-year warnings are now **9**, down from 91 originally. Reports: `data/reports/metadata-repair-applied-20261114T170429Z.json` and `data/reports/remaining-seo-20261114/applied-verification.json`. All 14,859 tracked URLs still have unknown Google index evidence. The database changes are live; application code and UI changes remain undeployed.
 
+## 2026-11-17 Army GD rally paper repair (7 papers, issues now 2)
+
+Researched all 9 remaining missing-year papers. Found dated external listings for 7 Army Soldier GD rally papers; Ladakh Scouts [JAL] and RTU Power System Protection (610503) remain unresolvable.
+
+Evidence per slug (all in `app/scrape/metadata.py`):
+- **BEG Centre Roorkee (AMB Set B)** → 28 March 2021: listed on SSC Study and TeachingNinja with specific date.
+- **Maratha Light Inf Belgaum (BAN Set A)** → 15 January 2023: YouTube tutorial titled "Army GD 15 January 2023 Center Belgaum".
+- **RO HQ Jabalpur (JAB Set A)** → 1 November 2020: listed on studyandupdates as RO HQ Jabalpur 01 Nov 2020.
+- **RO HQ Pune (PUN Set A)** → 1 November 2020: listed on studyandupdates as RO HQ Pune 01 Nov 2020.
+- **Ramgarh Cantt (DAN Set B)** → 2020 (year only): listed on SSC Study and TeachingNinja as Punjab Regt Centre Ramgarh Cantt 2020.
+- **Kumaon Regt Ranikhet (LUC Set A)** → 2020 (year only): identical 50-question set to the Ramgarh Cantt 2020 paper (same rally batch, Set A/B pair).
+- **MEG Bangalore (BAN Set C)** → 2023 (year only): identical question set to Maratha Light Inf Belgaum 15 January 2023 paper (same rally batch, different set).
+
+Applied with `python -m app.cli repair-metadata --apply` at 2026-11-17; 7 repairs, 7 audit entries, SEO page audit refreshed. Report: `data/reports/metadata-repair-applied-20261117T160127Z.json`.
+
+Remaining 2 unresolvable: Ladakh Scouts [JAL] (no dated listing found on any source) and RTU 6th sem Power System Protection (610503) (rtuonline.com lists this code with no session; neighbouring codes 610604/610605 are Aug 2023 but that is not direct evidence). Do not infer dates without a reliable source.
+
 ## Search Console
 
 Configure `GOOGLE_SC_CREDENTIALS_JSON` (service-account JSON) and `GOOGLE_SC_SITE_URL` on the backend and scheduled job. Enable the Search Console API in that account's Google Cloud project and grant the service-account email access to the exact Search Console property. Use the property identifier that actually exists: a URL-prefix identifier includes the trailing slash; a domain property has the form `sc-domain:example.com`.

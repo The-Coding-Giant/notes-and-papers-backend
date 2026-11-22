@@ -1,3 +1,14 @@
+# Handover (2026-11-22)
+
+## Operations notes (2026-11-22)
+
+- **Chat:** the first message of a conversation now gets an automatic reply stored as an `admin` message (`FIRST_REPLY` in `app/services/chat.py`; no schema change). The thread preview and unread count still show the user's message so staff see it needs a human answer.
+- **GitHub Actions minutes (private repo = ~2,000 free minutes/month):** `daily-sync.yml` now has a 35-minute job limit and step limits; `python -m app.cli sync` stops itself after 28 minutes (override `SYNC_MAX_SECONDS`), dumps every task stack first and marks only its own job failed. `daily-crawl.yml` (legacy, manual per-source "Run now") capped at 45 minutes. Admin "Sync now" dispatches `daily-sync.yml` directly. A normal night with nothing new measured ~4 minutes locally.
+- **Backblaze free plan:** 2,500 Class B requests/day, then everything is refused until midnight UTC. `check_stored_files` (weekly) samples 300 random files and stops after 5 errors; `file_response` remembers for 6 h that a file exists (saves one HEAD per download).
+- **Scanned papers:** `python -m app.cli ocr-papers [--limit N --exam SLUG --dry-run]` reads PDFs with no text layer (RapidOCR 3.x, Hindi + English, junk filtered). Run on a PC with `pip install rapidocr onnxruntime`; not on Render. `data/ocr_skipped.json` remembers papers with nothing readable.
+- **SEO audit rules:** a paper is "thin" only if its own description is missing or tiny; syllabus/notes/mock tests do not need a year; subject pages listing a single paper are `noindex` and excluded from the sitemap.
+- **Security TODO:** `app/core/config.py` still has a hard-coded GitHub token default (`github_token_dispatch`, ADR-011). Rotate it, set `GITHUB_TOKEN_DISPATCH` on Render, then remove the default.
+
 # Handover (2026-11-12, fifth pass)
 
 ## Publishing cleanup and frontend SEO review (2026-11-15)

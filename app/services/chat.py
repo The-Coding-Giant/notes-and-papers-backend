@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ChatConversation, ChatMessage
+
+# Sent once, straight after a person's first message, so they are not left waiting. Most requests are for a paper we already have.
+FIRST_REPLY = (
+    "Thanks for your message! Your paper is probably already on the website. Please search for it, or look for it in the "
+    "categories. If you cannot find it, reply here with the paper name and the year, and we will add it."
+)
 
 
 async def find_user_conversation(
@@ -54,11 +60,22 @@ async def append_user_message(
     conv = await find_user_conversation(session, user_id, lock=True)
     assert conv is not None
     clean_text = text.strip()
+    # The row is locked, so this count is reliable even when two first messages arrive together.
+    is_first = (
+        await session.execute(select(func.count()).select_from(ChatMessage).where(ChatMessage.conversation_id == conv.id))
+    ).scalar_one() == 0
     session.add(ChatMessage(conversation_id=conv.id, sender="guest", text=clean_text, created_at=now))
     conv.last_message_text = clean_text[:300]
     conv.last_message_sender = "guest"
     conv.last_message_at = now
     conv.unread_by_admin = (conv.unread_by_admin or 0) + 1
+    if is_first:
+        # Stored as an admin message (no schema change). The conversation preview and unread count still show the person's own
+        # message, so staff see that this thread needs a human answer.
+        session.add(ChatMessage(
+            conversation_id=conv.id, sender="admin", text=FIRST_REPLY, created_at=now + timedelta(milliseconds=1),
+        ))
+        conv.unread_by_guest = (conv.unread_by_guest or 0) + 1
     # Sending does not acknowledge admin replies that have not yet been displayed.
     await session.flush()
     messages = await load_conversation_messages(session, conv.id)

@@ -257,7 +257,7 @@ async def cmd_brand(args) -> int:
     from app.ingest.branding import BrandOptions, brand_papers
 
     summary = await brand_papers(
-        BrandOptions(site=args.site, exam=args.exam, course=args.course, slug=args.slug, limit=args.limit, offset=args.offset,
+        BrandOptions(site=args.site, exam=args.exam, course=args.course, slug=args.slug, slug_like=getattr(args, "slug_like", None), limit=args.limit, offset=args.offset,
                      force=args.force, dry_run=args.dry_run, workers=args.workers)
     )
     print(
@@ -439,6 +439,7 @@ def main(argv: list[str] | None = None) -> int:
     br.add_argument("--exam", help="only this exam slug, e.g. neet")
     br.add_argument("--course", help="only this course slug, e.g. bca")
     br.add_argument("--slug", help="only this paper slug")
+    br.add_argument("--slug-like", help="only papers matching this substring in their slug, e.g. class-12")
     br.add_argument("--limit", type=int)
     br.add_argument("--offset", type=int, default=0, help="skip the first N candidates (preview a different batch)")
     br.add_argument("--force", action="store_true", help="also redo papers that are already branded")

@@ -54,6 +54,7 @@ class BrandOptions:
     exam: str | None = None
     course: str | None = None
     slug: str | None = None
+    slug_like: str | None = None
     limit: int | None = None
     offset: int = 0  # skip this many candidates first (to preview a different batch)
     force: bool = False
@@ -252,6 +253,8 @@ async def select_rows(session: AsyncSession, o: BrandOptions) -> list[Row]:
         stmt = stmt.where(Source.adapter == o.site)
     if o.slug:
         stmt = stmt.where(Paper.slug == o.slug)
+    if o.slug_like:
+        stmt = stmt.where(Paper.slug.ilike(f"%{o.slug_like}%"))
     if o.exam:
         stmt = stmt.where(Paper.exam_id == select(Exam.id).where(Exam.slug == o.exam).scalar_subquery())
     if o.course:

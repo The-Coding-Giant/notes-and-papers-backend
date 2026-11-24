@@ -254,7 +254,11 @@ async def select_rows(session: AsyncSession, o: BrandOptions) -> list[Row]:
     if o.slug:
         stmt = stmt.where(Paper.slug == o.slug)
     if o.slug_like:
-        stmt = stmt.where(Paper.slug.ilike(f"%{o.slug_like}%"))
+        patterns = [p.strip() for p in o.slug_like.split(",") if p.strip()]
+        if len(patterns) == 1:
+            stmt = stmt.where(Paper.slug.ilike(f"%{patterns[0]}%"))
+        elif patterns:
+            stmt = stmt.where(or_(*[Paper.slug.ilike(f"%{p}%") for p in patterns]))
     if o.exam:
         stmt = stmt.where(Paper.exam_id == select(Exam.id).where(Exam.slug == o.exam).scalar_subquery())
     if o.course:

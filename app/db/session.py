@@ -20,6 +20,8 @@ def make_engine(url: str | None = None, *, pooler: bool | None = None) -> AsyncE
         kwargs["connect_args"] = {"statement_cache_size": 0, "prepared_statement_cache_size": 0}
         kwargs["pool_size"] = 5
         kwargs["max_overflow"] = 5
+        # Fail in 10 s instead of making a visitor wait 30 s when every connection is busy.
+        kwargs["pool_timeout"] = 10
     return create_async_engine(url, **kwargs)
 
 

@@ -45,14 +45,52 @@ async def record(session: AsyncSession, type_: str, *, path: str | None = None, 
     session.add(Event(type=type_, path=path, paper_id=paper_id, user_id=user_id, query=query, session_id=session_id, meta=meta))
 
 
+# Analytics events are buffered in memory and written in one batch every few seconds. Writing each one inside its own request
+# held a database connection per page view; a burst of visitors or crawlers used up the small pool (5 + 5 connections) and
+# every other API call then waited and failed ("QueuePool limit ... reached"). Losing a few events on a restart is acceptable.
+_EVENT_QUEUE: asyncio.Queue[tuple[EventIn, object]] = asyncio.Queue(maxsize=5000)
+_flusher: asyncio.Task | None = None
+FLUSH_EVERY_SECONDS = 5
+FLUSH_BATCH = 500
+
+
+async def _flush_events() -> None:
+    items: list[tuple[EventIn, object]] = []
+    while len(items) < FLUSH_BATCH and not _EVENT_QUEUE.empty():
+        items.append(_EVENT_QUEUE.get_nowait())
+    if not items:
+        return
+    slugs = list({body.paper_slug for body, _ in items if body.paper_slug})
+    async with get_session_factory()() as session:
+        ids: dict[str, object] = {}
+        if slugs:
+            rows = await session.execute(text("select slug, id from papers where slug = any(:slugs)"), {"slugs": slugs})
+            ids = {r.slug: r.id for r in rows}
+        for body, user_id in items:
+            await record(session, body.type, path=body.path, paper_id=ids.get(body.paper_slug) if body.paper_slug else None,
+                         user_id=user_id, query=body.query, session_id=body.session_id, meta=body.meta)
+        await session.commit()
+
+
+async def _flush_loop() -> None:
+    while True:
+        await asyncio.sleep(FLUSH_EVERY_SECONDS)
+        try:
+            while not _EVENT_QUEUE.empty():
+                await _flush_events()
+        except Exception:  # never let analytics take the API down
+            log.exception("could not save analytics events")
+
+
 @public.post("/events", status_code=204, dependencies=[Depends(rate_limit("events", 120, 60))])
-async def ingest_event(body: EventIn, session: AsyncSession = Depends(get_session), user: CurrentUser | None = Depends(get_optional_user)):
-    paper_id = None
-    if body.paper_slug:
-        paper_id = (await session.execute(text("select id from papers where slug = :s"), {"s": body.paper_slug})).scalar()
-    await record(session, body.type, path=body.path, paper_id=paper_id, user_id=user.id if user else None,
-                 query=body.query, session_id=body.session_id, meta=body.meta)
-    await session.commit()
+async def ingest_event(body: EventIn, user: CurrentUser | None = Depends(get_optional_user)):
+    global _flusher
+    if _flusher is None or _flusher.done():
+        _flusher = asyncio.create_task(_flush_loop())
+    try:
+        _EVENT_QUEUE.put_nowait((body, user.id if user else None))
+    except asyncio.QueueFull:
+        pass  # shedding load: dropping an analytics event is better than slowing the site
 
 
 # ---------------------------------------------------------------------------------------- analytics

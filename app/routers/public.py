@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import secrets
 import time
 from dataclasses import dataclass
 from typing import Literal
@@ -390,7 +391,12 @@ async def download_paper(
     session: AsyncSession = Depends(get_session),
     user: TokenUser | None = Depends(get_token_user),
 ):
-    if user is None and not inline:  # downloads need an account; the site sends visitors to /login?next=...
+    # Downloads need an account, with one exception: the website counts each visitor's first free downloads itself and then
+    # asks the API with this shared-secret header (the same secret that protects page revalidation).
+    free_pass = request.headers.get("x-free-download") or ""
+    secret = get_settings().revalidate_secret
+    free_ok = bool(secret) and secrets.compare_digest(free_pass, secret)
+    if user is None and not inline and not free_ok:  # the site sends visitors to /login?next=...
         raise ApiError(401, "Sign in to download", headers={"WWW-Authenticate": "Bearer"})
     # Which paper and which stored file: remembered for a short while, so a repeat request does no database work.
     now = time.monotonic()

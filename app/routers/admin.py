@@ -897,7 +897,7 @@ async def _daily(session: AsyncSession, col, table_filter, days: int) -> list[di
 
 
 @router.get("/overview", dependencies=admin_only)
-async def overview(days: int = Query(default=30, ge=7, le=90), session: AsyncSession = Depends(get_session)):
+async def overview(days: int = Query(default=30, ge=1, le=90), session: AsyncSession = Depends(get_session)):
     now = _now()
     day_ago, week_ago = now - timedelta(days=1), now - timedelta(days=7)
 

@@ -116,6 +116,15 @@ async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncS
         """select to_char(date_trunc('day', created_at), 'YYYY-MM-DD') as day, 'search' as type, count(*) as n
            from search_logs where created_at >= :since group by 1 order by 1"""
     )
+    hourly: list[dict] = []
+    if days <= 2:  # a one-day review is hourly (India time), so a burst of visitors shows up
+        hour = "to_char(date_trunc('hour', created_at at time zone 'Asia/Kolkata'), 'YYYY-MM-DD HH24:00')"
+        hourly = await rows(
+            f"select {hour} as hour, type, count(*) as n from events where created_at >= :since and type <> 'search' group by 1, 2 order by 1"
+        )
+        hourly += await rows(
+            f"select {hour} as hour, 'search' as type, count(*) as n from search_logs where created_at >= :since group by 1 order by 1"
+        )
     top_pages = await rows(
         """select path, count(*) as n from events where type = 'page_view' and created_at >= :since and path is not null
            group by 1 order by n desc limit 15"""
@@ -129,7 +138,7 @@ async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncS
         {"step": "Sent to login", "n": totals.get("login_required", 0)},
         {"step": "Downloads", "n": totals.get("download_success", 0)},
     ]
-    return {"days": days, "totals": totals, "sessions": sessions, "daily": daily, "top_pages": top_pages,
+    return {"days": days, "totals": totals, "sessions": sessions, "daily": daily, "hourly": hourly, "top_pages": top_pages,
             "top_searches": top_searches, "top_papers": top_papers, "funnel": funnel}
 
 

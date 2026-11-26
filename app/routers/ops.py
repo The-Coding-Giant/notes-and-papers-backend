@@ -146,6 +146,12 @@ async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncS
         """select path, count(*) as n from events where type = 'page_view' and created_at >= :since and path is not null
            group by 1 order by n desc limit 15"""
     )
+    # Where visits start: the browser records the source (referrer site or utm_source) on a visit's first page view.
+    top_sources = await rows(
+        """select meta->>'src' as src, count(*) as n from events
+           where type = 'page_view' and created_at >= :since and meta->>'src' is not null
+           group by 1 order by n desc limit 15"""
+    )
     top_searches = [{**row, "n": row["count"]} for row in await ranked_searches(session, days)]
     top_papers = await ranked_downloads(session, days)
     sessions = (await session.execute(text("select count(distinct session_id) from events where created_at >= :since"), {"since": since})).scalar_one()
@@ -155,7 +161,7 @@ async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncS
         {"step": "Sent to login", "n": totals.get("login_required", 0)},
         {"step": "Downloads", "n": totals.get("download_success", 0)},
     ]
-    return {"days": days, "totals": totals, "sessions": sessions, "daily": daily, "hourly": hourly, "top_pages": top_pages,
+    return {"days": days, "totals": totals, "sessions": sessions, "daily": daily, "hourly": hourly, "top_pages": top_pages, "top_sources": top_sources,
             "top_searches": top_searches, "top_papers": top_papers, "funnel": funnel}
 
 

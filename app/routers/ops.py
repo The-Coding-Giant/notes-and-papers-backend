@@ -82,6 +82,23 @@ async def _flush_loop() -> None:
             log.exception("could not save analytics events")
 
 
+class EventBatchIn(BaseModel):
+    events: list[EventIn] = Field(max_length=50)
+
+
+@public.post("/events/batch", status_code=204, dependencies=[Depends(rate_limit("events_batch", 60, 60))])
+async def ingest_event_batch(body: EventBatchIn, user: CurrentUser | None = Depends(get_optional_user)):
+    """Several analytics events in one request (the browser sends them together every few seconds)."""
+    global _flusher
+    if _flusher is None or _flusher.done():
+        _flusher = asyncio.create_task(_flush_loop())
+    for event in body.events:
+        try:
+            _EVENT_QUEUE.put_nowait((event, user.id if user else None))
+        except asyncio.QueueFull:
+            break
+
+
 @public.post("/events", status_code=204, dependencies=[Depends(rate_limit("events", 120, 60))])
 async def ingest_event(body: EventIn, user: CurrentUser | None = Depends(get_optional_user)):
     global _flusher

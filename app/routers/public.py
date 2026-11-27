@@ -420,6 +420,10 @@ async def download_paper(
             _file_lookup.clear()
         _file_lookup[slug] = (now, paper_id, paper_slug, file)
 
+    # The lookup is done: give the database connection back now. The session otherwise stays checked out until the whole
+    # PDF has been sent to the visitor's phone, and a few dozen slow downloads would use up every connection.
+    await session.close()
+
     # Only our own stored copy is ever served: the source site's address is never handed to a visitor. A paper whose
     # file has not been branded and stored yet is filled in by the nightly sync.
     if file is None:

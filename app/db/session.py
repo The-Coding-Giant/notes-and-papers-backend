@@ -18,10 +18,12 @@ def make_engine(url: str | None = None, *, pooler: bool | None = None) -> AsyncE
     if use_pooler:
         # Supabase's transaction pooler (pgbouncer) cannot reuse server-side prepared statements.
         kwargs["connect_args"] = {"statement_cache_size": 0, "prepared_statement_cache_size": 0}
-        kwargs["pool_size"] = 5
-        kwargs["max_overflow"] = 5
-        # Fail in 10 s instead of making a visitor wait 30 s when every connection is busy.
-        kwargs["pool_timeout"] = 10
+        # The database (Supabase, Seoul) is far from the API (Render, Oregon): every query waits ~150 ms for the round trip, so a
+        # connection is busy for a long time and 10 of them (the old 5 + 5) ran out under a few dozen concurrent requests.
+        # This is the transaction pooler (port 6543): idle client connections cost the database nothing, so allow more.
+        kwargs["pool_size"] = 15
+        kwargs["max_overflow"] = 25
+        kwargs["pool_timeout"] = 30
     return create_async_engine(url, **kwargs)
 
 

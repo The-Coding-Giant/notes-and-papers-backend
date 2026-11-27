@@ -33,7 +33,7 @@ MAX_CHARS = 6000
 ZOOM = 2.0  # page picture scale: sharp enough for small print, still quick
 SKIPPED_FILE = ROOT / "data" / "ocr_skipped.json"
 
-OUR_NAME = re.compile(r"notes\s*&?\s*papers|notesandpapers|dpdns\.org", re.I)
+OUR_NAME = re.compile(r"notes\s*&?\s*papers|notesandpapers|dpdns\.org|notesandpapers\.in", re.I)
 DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 LATIN_WORD = re.compile(r"^(?:[A-Z][a-z]+|[a-z]+|[A-Z]+)$")
 ORDINAL = re.compile(r"^\d+(?:st|nd|rd|th|ST|ND|RD|TH)$")

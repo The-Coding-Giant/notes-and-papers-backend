@@ -101,24 +101,53 @@ def _pdf(data: bytes, filename: str | None, inline: bool, background: Background
     )
 
 
+# ---- Noticing a bucket that stopped answering (for example its daily request allowance is used up).
+# A signed link is only checked when it is handed out; if the bucket refuses later, the visitor's browser would get the error.
+# So every bucket is probed with a real request at least every PROBE_EVERY_SECONDS, and when a probe fails the bucket is skipped
+# for TRIP_SECONDS: requests then go straight to the next source (new -> old -> Telegram) without waiting for it.
+PROBE_EVERY_SECONDS = 120
+TRIP_SECONDS = 300
+_probe_at: dict[str, float] = {}
+_tripped_until: dict[str, float] = {}
+
+
+def _skip(bucket: str) -> bool:
+    return _tripped_until.get(bucket, 0.0) > time.monotonic()
+
+
+def _trip(bucket: str) -> None:
+    _tripped_until[bucket] = time.monotonic() + TRIP_SECONDS
+    _probe_at[bucket] = 0.0
+    log.warning("%s bucket stopped answering: skipping it for %d s", bucket, TRIP_SECONDS)
+
+
+def _probe_due(bucket: str) -> bool:
+    now = time.monotonic()
+    if now >= _probe_at.get(bucket, 0.0):
+        _probe_at[bucket] = now + PROBE_EVERY_SECONDS
+        return True
+    return False
+
+
 # ---- The new bucket: a finished copy of the most downloaded papers, tried before anything else.
 NEW_PRESENT_SECONDS = 6 * 3600
-NEW_ABSENT_SECONDS = 120  # after a failure the old bucket is used for a while instead of asking the new one again
+NEW_ABSENT_SECONDS = 120  # a file that is not there is not looked up again for a while; the old bucket is used meanwhile
 _new_present_until: dict[str, float] = {}
 _new_failed_until: dict[str, float] = {}
 
 
 async def _new_bucket_link(file, filename: str | None, inline: bool, ttl: int) -> Response | None:
     """A signed link to the finished copy in the new bucket, or None (anything wrong: the caller tries the old bucket)."""
-    if get_new_storage() is None:
+    if get_new_storage() is None or _skip("new"):
         return None
     key, now = file.r2_key, time.monotonic()
     if _new_failed_until.get(key, 0.0) > now:
         return None
     try:
-        if _new_present_until.get(key, 0.0) <= now:
+        if _probe_due("new") or _new_present_until.get(key, 0.0) <= now:
             if await anew_head(key) is None:
                 _new_failed_until[key] = now + NEW_ABSENT_SECONDS
+                _new_present_until.pop(key, None)
                 log.warning("%s is marked as being in the new bucket but is not there", key)
                 return None
             if len(_new_present_until) > 5000:
@@ -126,7 +155,7 @@ async def _new_bucket_link(file, filename: str | None, inline: bool, ttl: int) -
             _new_present_until[key] = now + NEW_PRESENT_SECONDS
         url = await anew_signed_url(key, ttl, filename, inline)
     except Exception:  # noqa: BLE001 - new bucket down, over its allowance, or keys wrong: the old bucket takes over
-        _new_failed_until[key] = now + NEW_ABSENT_SECONDS
+        _trip("new")
         _new_present_until.pop(key, None)
         log.warning("new bucket could not serve %s: trying the old bucket", key, exc_info=True)
         return None
@@ -278,15 +307,20 @@ async def file_response(file: File, *, filename: str | None = None, inline: bool
         if hit is not None:
             return _pdf(hit, filename, inline, _promote_task(storage, file, None, hit))
         reachable = True
-        try:
-            original = await aget(file.r2_key)
-            merged = await _with_covers(file, original, cache_key, chosen)
-            return _pdf(merged, filename, inline, _promote_task(storage, file, original, merged))
-        except ApiError:
-            raise
-        except Exception as e:  # noqa: BLE001
-            reachable = _object_missing(e)
-            log.warning("could not read %s from storage", file.r2_key, exc_info=not reachable)
+        if _skip("old"):
+            reachable = False
+        else:
+            try:
+                original = await aget(file.r2_key)
+                merged = await _with_covers(file, original, cache_key, chosen)
+                return _pdf(merged, filename, inline, _promote_task(storage, file, original, merged))
+            except ApiError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                reachable = _object_missing(e)
+                if not reachable:
+                    _trip("old")
+                log.warning("could not read %s from storage", file.r2_key, exc_info=not reachable)
         data = await _telegram_bytes(file, reachable)
         if data is not None:
             merged = await _with_covers(file, data, cache_key, chosen)
@@ -295,18 +329,23 @@ async def file_response(file: File, *, filename: str | None = None, inline: bool
 
     # Older files that carry their covers inside: hand out a short-lived signed link (checked first).
     reachable = True
-    try:
-        if _present_until.get(file.r2_key, 0.0) > time.monotonic():
-            present = True
-        else:
-            present = await ahead(file.r2_key) is not None
-            if present:
-                if len(_present_until) > 5000:  # bounded memory on a small instance
-                    _present_until.clear()
-                _present_until[file.r2_key] = time.monotonic() + PRESENT_FOR_SECONDS
-    except Exception:  # noqa: BLE001 - storage unreachable or erroring
-        log.warning("storage check failed for %s", file.r2_key, exc_info=True)
-        present, reachable = False, False
+    present = False
+    if _skip("old"):
+        reachable = False
+    else:
+        try:
+            if _present_until.get(file.r2_key, 0.0) > time.monotonic() and not _probe_due("old"):
+                present = True
+            else:
+                present = await ahead(file.r2_key) is not None
+                if present:
+                    if len(_present_until) > 5000:  # bounded memory on a small instance
+                        _present_until.clear()
+                    _present_until[file.r2_key] = time.monotonic() + PRESENT_FOR_SECONDS
+        except Exception:  # noqa: BLE001 - storage unreachable or erroring
+            log.warning("storage check failed for %s", file.r2_key, exc_info=True)
+            _trip("old")
+            present, reachable = False, False
     if present:
         url = await asigned_url(file.r2_key, ttl, filename, inline)
         if url:

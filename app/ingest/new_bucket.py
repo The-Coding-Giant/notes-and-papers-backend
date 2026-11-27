@@ -25,7 +25,7 @@ from app.db.models import File, Paper, PaperStatus
 from app.pdf.branding import add_covers
 from app.services import backups, covers
 from app.services.filesend import _has_covers
-from app.services.storage import aget, anew_head, anew_put, get_new_storage, sha256_hex
+from app.services.storage import aget, ahead, anew_head, anew_put, aput, get_new_storage, sha256_hex
 
 
 async def _source(s, key: str, sha: str, backup_id: str | None) -> tuple[bytes | None, str]:
@@ -54,7 +54,7 @@ async def sync_new_bucket(
     views = func.max(Paper.view_count).label("views")
     rows = (
         await session.execute(
-            select(File.id, File.sha256, File.r2_key, File.backup_telegram_file_id, File.in_new_bucket, downloads, func.min(Paper.slug))
+            select(File.id, File.sha256, File.r2_key, File.backup_telegram_file_id, File.in_new_bucket, File.needs_covers, downloads, func.min(Paper.slug))
             .join(Paper, Paper.file_id == File.id)
             .where(Paper.status == PaperStatus.published)
             .group_by(File.id)
@@ -66,7 +66,7 @@ async def sync_new_bucket(
     log(f"covers: version {chosen.version}; top {top} papers selected: {len(rows)}; "
         f"{'APPLYING' if apply else 'DRY RUN (nothing is uploaded or changed)'}{'; REBUILD' if rebuild else ''}")
     out = {"selected": len(rows), "already": 0, "uploaded": 0, "failed": 0, "bytes": 0}
-    for i, (fid, sha, key, backup_id, done, count, slug) in enumerate(rows, 1):
+    for i, (fid, sha, key, backup_id, done, needs, count, slug) in enumerate(rows, 1):
         tag = f"[{i}/{len(rows)}] {slug} ({count} downloads)"
         if done and not rebuild:
             out["already"] += 1
@@ -102,11 +102,23 @@ async def sync_new_bucket(
             out["failed"] += 1
             log(f"{tag}: FAILED, the new bucket reports {stored} bytes, expected {len(data)}")
             continue
-        await session.execute(update(File).where(File.id == fid).values(in_new_bucket=True))
+        values: dict = {"in_new_bucket": True}
+        note = ""
+        # Also finish the old bucket's copy, so that if the new bucket ever fails the old one hands out a link instead of the
+        # API building the PDF. Only when the original is verified in Telegram (it is the source here, checked by its SHA-256).
+        if needs and origin == "telegram original":
+            try:
+                await aput(key, data)
+                if await ahead(key) == len(data):
+                    values.update(needs_covers=False, size_bytes=len(data))
+                    note = " + old bucket finished too"
+            except Exception as e:  # noqa: BLE001 - the new bucket copy is in place; the old one stays as it was
+                note = f" (old bucket copy not updated: {type(e).__name__})"
+        await session.execute(update(File).where(File.id == fid).values(**values))
         await session.commit()
         out["uploaded"] += 1
         out["bytes"] += len(data)
-        log(f"{tag}: uploaded {len(data) / 1024:.0f} KB (from the {origin}) and marked")
+        log(f"{tag}: uploaded {len(data) / 1024:.0f} KB (from the {origin}) and marked{note}")
     total = (await session.execute(select(func.count()).select_from(File).where(File.in_new_bucket.is_(True)))).scalar_one()
     out["in_new_bucket_total"] = total
     return out

@@ -406,6 +406,17 @@ async def cmd_storage_clean(args) -> int:
     return 0
 
 
+async def cmd_promote_covers(args) -> int:
+    """Build the finished PDF of the most downloaded papers in advance (see app/ingest/promote.py)."""
+    from app.ingest.promote import promote_top
+
+    async with db.get_session_factory()() as s:
+        result = await promote_top(s, top=args.top, dry_run=not args.apply)
+    for k, v in result.items():
+        print(f"{k}: {v}")
+    return 0
+
+
 async def cmd_seed(_) -> int:
     async with db.get_session_factory()() as s:
         print(await seed(s))
@@ -464,6 +475,9 @@ def main(argv: list[str] | None = None) -> int:
     oc.add_argument("--exam", help="only papers of this exam slug, e.g. uni-rajasthanboard")
     oc.add_argument("--dry-run", action="store_true", help="show what would be saved, change nothing")
     oc.add_argument("--retry-skipped", action="store_true", help="try again the papers that gave no readable text before")
+    pc = sub.add_parser("promote-covers", help="build the finished PDF (with covers) of the most downloaded papers in advance")
+    pc.add_argument("--top", type=int, default=100, help="how many of the most downloaded papers (default 100)")
+    pc.add_argument("--apply", action="store_true", help="really replace the stored files (without it nothing is changed)")
     sub.add_parser("clean-local", help="delete PDFs kept on this machine (previews); files live in Backblaze")
     lm = sub.add_parser("learn-mark", help="save a watermark picture so it is removed wherever it appears in a page")
     lm.add_argument("--pdf", required=True)
@@ -478,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     handler = {
         "repair-metadata": cmd_repair_metadata,
         "run": cmd_run, "seo-sync": cmd_seo_sync, "digest": cmd_digest, "weekly-report": cmd_weekly,
-        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
+        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "promote-covers": cmd_promote_covers, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
     }[args.cmd]
 
     async def _main() -> int:

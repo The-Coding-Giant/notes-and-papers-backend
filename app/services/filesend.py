@@ -90,15 +90,16 @@ def on_file_changed(fn: Callable[[], None]) -> None:
     _invalidators.append(fn)
 
 
-async def _promote(file, original: bytes | None, merged: bytes) -> None:
-    """Make the finished PDF the stored copy, but only when the original is safe in the Telegram backup."""
+async def _promote(file, original: bytes | None, merged: bytes) -> bool:
+    """Make the finished PDF the stored copy, but only when the original is safe in the Telegram backup.
+    Returns True when the stored file was replaced."""
     if file.id in _promoting:
-        return
+        return False
     _promoting.add(file.id)
     try:
         s = get_settings()
         if not backups.telegram_enabled(s):
-            return  # nothing safe to fall back on: never replace the only copy
+            return False  # nothing safe to fall back on: never replace the only copy
         sha = getattr(file, "sha256", None)
         backup_id, message_id = file.backup_telegram_file_id, None
         if backup_id:
@@ -106,20 +107,20 @@ async def _promote(file, original: bytes | None, merged: bytes) -> None:
                 saved = await asyncio.to_thread(backups.fetch_from_telegram, s, backup_id)
             except Exception:  # noqa: BLE001
                 log.warning("telegram backup of %s could not be read: keeping the stored copy", file.r2_key, exc_info=True)
-                return
+                return False
             if not sha or sha256_hex(saved) != sha:
                 log.warning("telegram backup of %s does not match the stored file: keeping the stored copy", file.r2_key)
-                return
+                return False
         else:
             if original is None or not sha or sha256_hex(original) != sha:
-                return  # no verified original at hand: build every time rather than risk it
+                return False  # no verified original at hand: build every time rather than risk it
             try:
                 made = await asyncio.to_thread(
                     backups.backup_to_telegram, s, original, f"{file.id}.pdf", f"original {file.r2_key}"
                 )
             except Exception:  # noqa: BLE001
                 log.warning("could not back up %s to Telegram: keeping the stored copy", file.r2_key, exc_info=True)
-                return
+                return False
             backup_id, message_id = made.file_id, made.message_id
         await aput(file.r2_key, merged)
         values: dict = {"needs_covers": False, "size_bytes": len(merged)}
@@ -131,8 +132,10 @@ async def _promote(file, original: bytes | None, merged: bytes) -> None:
         for fn in _invalidators:
             fn()
         log.info("stored the finished copy of %s (original kept in Telegram)", file.r2_key)
+        return True
     except Exception:  # noqa: BLE001 - the visitor already has the file; the next one just builds it again
         log.warning("could not store the finished copy of %s", file.r2_key, exc_info=True)
+        return False
     finally:
         _promoting.discard(file.id)
 

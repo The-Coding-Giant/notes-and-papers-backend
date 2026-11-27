@@ -23,6 +23,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 
+import pymupdf
 from fastapi import Response
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import update
@@ -32,12 +33,18 @@ from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.db.models import File
 from app.db.session import get_session_factory
+from app.pdf.branding import _path as add_covers_path
 from app.pdf.branding import add_covers
 from app.services import backups, covers, notify
 from app.services.storage import LocalStorage, aget, ahead, aput, asigned_url, get_storage, sha256_hex
 
 log = logging.getLogger(__name__)
-_alerted: set[str] = set()  # one alert per file per process, not one per visitor
+
+# Serving from the Telegram backup is a normal fallback (for example when Backblaze's daily request allowance is used up), not an
+# emergency: it is logged, and the owner gets ONE short Telegram message (no e-mail) at most every 30 minutes.
+NOTICE_EVERY_SECONDS = 1800
+_backup_served = 0
+_last_notice = 0.0
 
 # Every request to Backblaze counts against a free daily allowance (see services/seo.py). A file seen to exist is not looked up
 # again for a few hours, so a popular paper costs one request per download instead of two.
@@ -154,6 +161,31 @@ async def _with_covers(file: File, data: bytes, cache_key: str, chosen: covers.C
     return merged
 
 
+async def _note_backup_served() -> None:
+    global _backup_served, _last_notice
+    _backup_served += 1
+    now = time.monotonic()
+    if now - _last_notice < NOTICE_EVERY_SECONDS:
+        return
+    count, _backup_served, _last_notice = _backup_served, 0, now
+    await notify.telegram(
+        f"ℹ️ {count} paper(s) were sent from the Telegram backup because storage did not answer "
+        "(usually Backblaze's daily request allowance). Visitors still get their file."
+    )
+
+
+def _has_covers(data: bytes, s) -> bool:
+    """True when this PDF already carries our front cover (its first page has the cover's links)."""
+    try:
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
+            have = {link.get("uri") for link in doc[0].get_links() if link.get("uri")}
+        with pymupdf.open(add_covers_path(s.cover_front_path)) as cover:
+            ours = {link.get("uri") for link in cover[0].get_links() if link.get("uri")}
+        return len(ours) >= 3 and len(have & ours) >= 3
+    except Exception:  # noqa: BLE001 - cannot tell: assume the covers are there, never add them twice
+        return True
+
+
 async def _telegram_bytes(file: File, storage_reachable: bool) -> bytes | None:
     s = get_settings()
     if not (file.backup_telegram_file_id and backups.telegram_enabled(s)):
@@ -163,10 +195,8 @@ async def _telegram_bytes(file: File, storage_reachable: bool) -> bytes | None:
     except Exception:  # noqa: BLE001
         log.exception("telegram backup fetch failed for %s", file.r2_key)
         return None
-    log.error("served %s from the Telegram backup (storage could not supply it)", file.r2_key)
-    if file.r2_key not in _alerted:
-        _alerted.add(file.r2_key)
-        await notify.alert("A file was served from the Telegram backup", f"{file.r2_key} was not available in storage.")
+    log.warning("served %s from the Telegram backup (storage could not supply it)", file.r2_key)
+    await _note_backup_served()
     if storage_reachable:  # the object is missing, not the service: put it back
         try:
             await aput(file.r2_key, data)
@@ -233,5 +263,9 @@ async def file_response(file: File, *, filename: str | None = None, inline: bool
             return RedirectResponse(url, status_code=302)
     data = await _telegram_bytes(file, reachable)
     if data is not None:
+        # The Telegram copy of a paper we have already finished is its original, without covers: add them here.
+        if not await asyncio.to_thread(_has_covers, data, get_settings()):
+            chosen = await covers.current_covers()
+            data = await _with_covers(file, data, f"{file.id}:{chosen.version}", chosen)
         return _pdf(data, filename, inline)
     raise ApiError(503, "File temporarily unavailable")

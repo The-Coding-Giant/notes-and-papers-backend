@@ -1,3 +1,34 @@
+# Handover (2026-11-27, storage / bandwidth pass)
+
+## What changed today (backend)
+
+- **Hosting reality:** the API runs on **Render free** at `https://backend.notesandpapers.dpdns.org` (a NEW workspace; service `notes-and-papers-backend-j65y`, custom domain moved to it). The first workspace was suspended by Render's **5 GB/month bandwidth** cap (the free allowance is 5 GB, not 100 GB). Database is Supabase **Seoul** (`ap-northeast-2`, transaction pooler :6543), the API is in Oregon: every query costs ~150 ms. The container runs `alembic upgrade head` at start, so a new migration applies on deploy (0009 was also applied by hand on 2026-11-27 before deploy; it is additive).
+- **DB pool:** `app/db/session.py` now `pool_size=15, max_overflow=25, pool_timeout=30` (10 connections ran out and every endpoint returned 500 "QueuePool limit"). `/papers/{slug}/download` calls `session.close()` right after the lookup so a slow PDF transfer never holds a connection.
+- **Analytics:** `POST /events` and the new `POST /events/batch` (max 50) only enqueue into an in-memory `asyncio.Queue`; a background task writes batches every 5 s (up to 5,000 queued, extra dropped). Analytics adds `hourly` (days<=2, India time) and `top_sources` (from `events.meta->>'src'` of a visit's first page view). `/admin/overview` accepts `days>=1`.
+- **Free downloads:** `GET /papers/{slug}/download` also accepts header `X-Free-Download: <REVALIDATE_SECRET>` (constant-time compare). The website counts each signed-out visitor's 2 free downloads in the `np_free` cookie and calls the API with that header; without it a signed-out request is 401 as before.
+- **Covers:** shipped cover PDFs were recompressed from ~2.9 MB to ~385 KB each (`public/Notes_and_Papers_*.pdf`, links and text intact; untouched originals are in git history). A finished PDF is now ~0.55 MB bigger than the paper, not ~6 MB.
+
+## PDF serving: new bucket -> old bucket -> Telegram (`app/services/filesend.py`)
+
+- **Two Backblaze accounts.** OLD bucket `my-pdf-vault` (`BACKBLAZE_*`, ~12,800 files, ~6.5 GB of the 10 GB free; free **Class B cap 2,500 reads/day**: past it every call is `403 Forbidden` until 00:00 UTC = 05:30 IST). NEW bucket `firstpdfvault` (`NEW_BACKBLAZE_*`, a second account, region eu-central-003) holds the **finished PDF (paper + covers) of the most downloaded papers** under the SAME key. The B2 **master key does not work with the S3 API** ("Malformed Access Key Id"): the app uses a key limited to the bucket (`notes-papers-api`, list/read/write/delete), created with the native API v2 (`b2_create_key`; v3 refuses it).
+- **Marker:** `files.in_new_bucket` (migration `0009`, default false). `file_response()`: if marked and the new bucket is configured -> HEAD + signed 302 link from the new bucket; on any failure (down, over cap, missing) -> the old-bucket logic below; unmarked papers go straight to the old bucket. Old-bucket logic: `needs_covers` papers are built by the API (read stored original, add covers, stream; then `_promote`), finished papers get a signed 302 link; if the old bucket fails -> Telegram copy (covers added when the copy is a bare original, `_has_covers`). All three failing -> 503.
+- **Cap detection (circuit breaker):** each bucket is probed with a real request at least every `PROBE_EVERY_SECONDS=120`; a failed probe/read trips it for `TRIP_SECONDS=300` and requests go straight to the next source. Known gap: links already handed out between the cap being hit and the next probe can fail in the visitor's browser. A missing marked file is remembered for 120 s per key.
+- **`_promote` (replace in place):** after an API-built download, the finished PDF REPLACES the stored one (same key, `needs_covers=false`, `size_bytes` updated, router lookup cache cleared) **only after the Telegram original is verified** (fetched and SHA-256 equals `files.sha256`, or uploaded from a SHA-verified original). `files.sha256` stays the ORIGINAL's hash (so stored bytes != sha for finished papers: never compare them). Telegram always keeps the untouched original.
+- **Telegram fallback alerts:** no per-file e-mail any more; one Telegram message at most every 30 minutes (`_note_backup_served`).
+- **CLI (run from this folder, production env via `deploy-env/render-full.env` when run locally):**
+  - `python -m app.cli promote-covers --top N [--apply]` builds/replaces the old-bucket copy of the N most downloaded papers (verified against Telegram).
+  - `python -m app.cli new-bucket-sync --top N [--apply] [--rebuild]` puts the finished PDF of the top N (downloads, then views) into the new bucket and marks the rows; source = Telegram original (SHA-verified) else old bucket; covers added if missing and REQUIRED in the result; upload size read back before marking; also finishes the old copy when the source was the verified Telegram original. Already-marked papers are skipped (`--rebuild` after a cover change). **Done 2026-11-27: top 100 (85.7 MB, 0 failures).** Next: `--top 500` (~0.4 GB).
+- **Env on Render:** `NEW_BACKBLAZE_KEY_ID`, `NEW_BACKBLAZE_APPLICATION_KEY`, `NEW_BACKBLAZE_BUCKET`, `NEW_BACKBLAZE_ENDPOINT` (see `env_registry.md`); empty = new bucket off (old behaviour).
+- Verified live (2026-11-27): top papers -> 302 to `firstpdfvault`; the website route with `?mode=url` returns the same link; a paper outside the top 100 is still sent by Render from the Telegram copy while the old bucket is over its cap.
+
+## Open items / security notes
+
+- Raise the OLD account's daily cap (Backblaze Caps & Alerts) or move more papers to the new bucket; until then papers outside the top set go through Render (bandwidth) from Telegram.
+- Not built: cleanup of unused finished copies after a cover change, a lock against two simultaneous builds of one paper, per-IP limit for free downloads (a cleared cookie resets the count).
+- `backend.notesandpapers.in` not created; the site still calls `backend.notesandpapers.dpdns.org` (keep it for at least a year).
+- Security TODO (still open): hard-coded GitHub token default in `app/core/config.py` (`github_token_dispatch`); secrets, the Telegram bot token and the B2 master key were pasted into chats (user accepted the risk; rotate the master key and bot token when convenient).
+- Commits of this pass (all on `main`): `324c732`, `d0669e3`, `5f2c163`, `e0f5b42`, `a740040`, `427ea67`, `6b34d70`, `d62a4b5`, and earlier `2276daa`, `dbbbfee`, `d102730`, `12ea9ae` (notesandpapers.in stamp). No backend mirror repo exists.
+
 # Handover (2026-11-22)
 
 ## Operations notes (2026-11-22)

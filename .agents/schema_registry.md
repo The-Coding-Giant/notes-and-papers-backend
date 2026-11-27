@@ -103,6 +103,7 @@ Deduplicated binary PDF storage records.
 - `backup_telegram_message_id` (BigInteger, nullable) — Telegram backup message sequence ID.
 - `backup_drive_file_id` (Text, nullable) — Optional Google Drive file ID.
 - `needs_covers` (Boolean, default `false`) — When true, front/back branding covers are dynamically prepended upon download to conserve Backblaze B2 storage footprint.
+- `in_new_bucket` (Boolean, NOT NULL, default `false`) — migration `0009`. True when the finished PDF (with covers) is also stored in the NEW Backblaze bucket under the same `r2_key`; such papers are served from it first. `sha256` always remains the hash of the ORIGINAL file.
 
 ### `papers`
 Core repository of question papers, solutions, and syllabi.

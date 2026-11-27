@@ -49,3 +49,7 @@ All variables are loaded from `.env` via `pydantic-settings` in `app/core/config
 | `GOOGLE_DRIVE_CREDENTIALS_JSON`| String | `""` | No | Yes | Service account JSON for optional secondary Google Drive backups. |
 | `GOOGLE_DRIVE_FOLDER_ID` | String | `""` | No | No | Target folder ID in Google Drive. |
 | `RATE_LIMITS_ENABLED` | Boolean | `true` | No | No | Sliding-window IP rate limiting toggle. |
+| `NEW_BACKBLAZE_KEY_ID` | String | `""` | No | Yes | Key id of a key limited to the NEW bucket (second Backblaze account). Not the master key (S3 rejects it). |
+| `NEW_BACKBLAZE_APPLICATION_KEY` | String | `""` | No | Yes | Secret of that key. Empty key id/secret = new bucket off. |
+| `NEW_BACKBLAZE_BUCKET` | String | `""` | No | No | New bucket name (`firstpdfvault`). |
+| `NEW_BACKBLAZE_ENDPOINT` | String | `""` | No | No | Its S3 endpoint, e.g. `https://s3.eu-central-003.backblazeb2.com`. |

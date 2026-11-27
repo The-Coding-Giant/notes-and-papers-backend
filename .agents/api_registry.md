@@ -29,7 +29,7 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `GET` | `/api/v1/exams/{slug}` | Public | `slug` | `ExamDetail` with exam description, source URL, and papers. |
 | `GET` | `/api/v1/papers` | Public | `course`, `term`, `subject`, `exam`, `year`, `kind`, `sort`, `page`, `page_size` | `Paginated[PaperSummary]` filterable by taxonomy. |
 | `GET` | `/api/v1/papers/{slug}` | Public | `slug` | `PaperDetail` with file size, pages, subject, terms, source info. |
-| `GET` | `/api/v1/papers/{slug}/download` | Public | `slug`, `?inline=true` (30 req/min) | Increments download count; redirects (302) to presigned Backblaze B2 URL or streams branded PDF. |
+| `GET` | `/api/v1/papers/{slug}/download` | Public | `slug`, `?inline=true` (30 req/min) | Increments download count; 302 to a presigned B2 URL (new bucket first for top papers, then old) or streams the branded PDF (Telegram fallback / build). Signed-out callers need header `X-Free-Download: <REVALIDATE_SECRET>` (the website's 2 free downloads). |
 | `GET` | `/api/v1/redirects/{entity}/{slug}` | Public | `entity`, `slug` | Looks up 301 redirects for modified or canonicalized slugs. |
 | `GET` | `/api/v1/search` | Public | `q`, `university`, `course`, `subject`, `exam`, `year`, `page` (60 req/min) | `SearchResponse` containing `items`, `facets`, and `suggestions`. |
 | `GET` | `/api/v1/notes` | Public | `subject`, `page`, `page_size` | `Paginated[NoteSummary]` student-uploaded study notes. |
@@ -42,6 +42,7 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `POST` | `/api/v1/chat/read` | Public | `?guest_id=&email=` (120 req/min) | Clears `unread_by_guest` counter for this conversation. |
 | `GET` | `/api/v1/seo/sitemap/{type}` | Public | `type` (`courses`\|`papers`\|`subjects`\|`exams`), `page` | `SitemapPage` list of URLs with `lastmod` timestamps for XML sitemaps. |
 | `POST` | `/api/v1/events` | Public | `{type, path, paper_id, query, session_id, meta}` (120 req/min) | Ingests client analytics events (fire-and-forget). |
+| `POST` | `/api/v1/events/batch` | Public | `{events: [...]}` max 50 (60 req/min) | Several analytics events in one request; both routes only enqueue, a background task writes them every 5 s. |
 
 ---
 

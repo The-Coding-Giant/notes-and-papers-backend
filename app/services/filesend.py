@@ -7,6 +7,10 @@ and sent straight to the client; when storage itself still answers (the object w
 Files stored without their cover pages (`needs_covers`) are read, wrapped in the front and back cover and sent by the API
 itself, from storage or from the Telegram copy alike. The finished PDFs are kept in a small in-memory cache, so a paper that
 was just served is served again at once.
+
+The first visitor of such a paper gets the PDF from the API, which also stores the finished copy in storage under
+`branded/<cover version>/<file id>.pdf`. Every later visitor is sent a signed storage link to that copy, so the PDF no longer
+travels through the API (Render counts every byte it sends against a small monthly bandwidth allowance).
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from collections import OrderedDict
 
 from fastapi import Response
 from fastapi.responses import FileResponse, RedirectResponse
+from starlette.background import BackgroundTask
 
 from app.core.config import get_settings
 from app.core.errors import ApiError
@@ -62,11 +67,56 @@ def _disposition(filename: str | None, inline: bool) -> str:
     return "inline" if inline or not filename else f'attachment; filename="{filename}"'
 
 
-def _pdf(data: bytes, filename: str | None, inline: bool) -> Response:
+def _pdf(data: bytes, filename: str | None, inline: bool, background: BackgroundTask | None = None) -> Response:
     return Response(
         content=data, media_type="application/pdf",
         headers={"Content-Disposition": _disposition(filename, inline), "Cache-Control": "no-store"},
+        background=background,
     )
+
+
+# ---- Finished (covers added) copies kept in storage, so repeat downloads cost the API no bandwidth.
+BRANDED_PRESENT_SECONDS = 6 * 3600
+BRANDED_ABSENT_SECONDS = 60  # a paper being built right now is not looked up again on every request
+_branded_present: dict[str, float] = {}
+_branded_absent: dict[str, float] = {}
+
+
+def _branded_key(file: File, chosen: covers.CoverSet) -> str:
+    return f"branded/{chosen.version}/{file.id}.pdf"
+
+
+async def _branded_link(key: str, filename: str | None, inline: bool, ttl: int) -> Response | None:
+    """A signed storage link to the finished copy, when one has been stored; otherwise None (the API builds it)."""
+    now = time.monotonic()
+    if _branded_present.get(key, 0.0) <= now:
+        if _branded_absent.get(key, 0.0) > now:
+            return None
+        try:
+            found = await ahead(key) is not None
+        except Exception:  # noqa: BLE001 - storage unreachable: fall back to building it
+            return None
+        if not found:
+            _branded_absent[key] = now + BRANDED_ABSENT_SECONDS
+            return None
+        if len(_branded_present) > 5000:
+            _branded_present.clear()
+        _branded_present[key] = now + BRANDED_PRESENT_SECONDS
+    url = await asigned_url(key, ttl, filename, inline)
+    return RedirectResponse(url, status_code=302) if url else None
+
+
+async def _store_branded(key: str, data: bytes) -> None:
+    try:
+        await aput(key, data)
+        _branded_present[key] = time.monotonic() + BRANDED_PRESENT_SECONDS
+        _branded_absent.pop(key, None)
+    except Exception:  # noqa: BLE001 - the visitor already has the file; the next one just builds it again
+        log.warning("could not store the finished copy %s", key, exc_info=True)
+
+
+def _store_task(storage, key: str, data: bytes) -> BackgroundTask | None:
+    return None if isinstance(storage, LocalStorage) else BackgroundTask(_store_branded, key, data)
 
 
 async def _with_covers(file: File, data: bytes, cache_key: str, chosen: covers.CoverSet) -> bytes:
@@ -119,12 +169,18 @@ async def file_response(file: File, *, filename: str | None = None, inline: bool
         # "does it exist" request would only add a round trip before the read that tells us the same thing.
         chosen = await covers.current_covers()  # the admin's covers, or the shipped defaults (cached for 30 s)
         cache_key = f"{file.id}:{chosen.version}"
+        branded = _branded_key(file, chosen)
+        if not isinstance(storage, LocalStorage):
+            link = await _branded_link(branded, filename, inline, ttl)  # already built once: send a link, not the bytes
+            if link is not None:
+                return link
         hit = _cache_get(cache_key)
         if hit is not None:
-            return _pdf(hit, filename, inline)
+            return _pdf(hit, filename, inline, _store_task(storage, branded, hit))
         reachable = True
         try:
-            return _pdf(await _with_covers(file, await aget(file.r2_key), cache_key, chosen), filename, inline)
+            merged = await _with_covers(file, await aget(file.r2_key), cache_key, chosen)
+            return _pdf(merged, filename, inline, _store_task(storage, branded, merged))
         except ApiError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -132,7 +188,8 @@ async def file_response(file: File, *, filename: str | None = None, inline: bool
             log.warning("could not read %s from storage", file.r2_key, exc_info=not reachable)
         data = await _telegram_bytes(file, reachable)
         if data is not None:
-            return _pdf(await _with_covers(file, data, cache_key, chosen), filename, inline)
+            merged = await _with_covers(file, data, cache_key, chosen)
+            return _pdf(merged, filename, inline, _store_task(storage, branded, merged))
         raise ApiError(503, "File temporarily unavailable")
 
     # Older files that carry their covers inside: hand out a short-lived signed link (checked first).

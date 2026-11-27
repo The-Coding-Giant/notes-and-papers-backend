@@ -8,9 +8,11 @@ Files stored without their cover pages (`needs_covers`) are read, wrapped in the
 itself, from storage or from the Telegram copy alike. The finished PDFs are kept in a small in-memory cache, so a paper that
 was just served is served again at once.
 
-The first visitor of such a paper gets the PDF from the API, which also stores the finished copy in storage under
-`branded/<cover version>/<file id>.pdf`. Every later visitor is sent a signed storage link to that copy, so the PDF no longer
-travels through the API (Render counts every byte it sends against a small monthly bandwidth allowance).
+Once a paper has been built and sent, the finished PDF REPLACES the stored one (same key, so storage does not grow) and the
+file is marked as carrying its covers: every later visitor is sent a signed storage link and the PDF no longer travels
+through the API (Render counts each byte it sends against a small monthly allowance). The untouched original stays in the
+Telegram backup channel. The replacement only happens after that Telegram copy has been checked against the file's SHA-256
+(or created from the original), so there is never a moment when the original exists nowhere else.
 """
 
 from __future__ import annotations
@@ -19,17 +21,20 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 
 from fastapi import Response
 from fastapi.responses import FileResponse, RedirectResponse
+from sqlalchemy import update
 from starlette.background import BackgroundTask
 
 from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.db.models import File
+from app.db.session import get_session_factory
 from app.pdf.branding import add_covers
 from app.services import backups, covers, notify
-from app.services.storage import LocalStorage, aget, ahead, aput, asigned_url, get_storage
+from app.services.storage import LocalStorage, aget, ahead, aput, asigned_url, get_storage, sha256_hex
 
 log = logging.getLogger(__name__)
 _alerted: set[str] = set()  # one alert per file per process, not one per visitor
@@ -75,48 +80,65 @@ def _pdf(data: bytes, filename: str | None, inline: bool, background: Background
     )
 
 
-# ---- Finished (covers added) copies kept in storage, so repeat downloads cost the API no bandwidth.
-BRANDED_PRESENT_SECONDS = 6 * 3600
-BRANDED_ABSENT_SECONDS = 60  # a paper being built right now is not looked up again on every request
-_branded_present: dict[str, float] = {}
-_branded_absent: dict[str, float] = {}
+# ---- Replacing the stored paper by the finished one (see the module docstring).
+_promoting: set[object] = set()
+_invalidators: list[Callable[[], None]] = []
 
 
-def _branded_key(file: File, chosen: covers.CoverSet) -> str:
-    return f"branded/{chosen.version}/{file.id}.pdf"
+def on_file_changed(fn: Callable[[], None]) -> None:
+    """Register a callback run after a stored file was replaced (the router forgets its short-lived file lookups)."""
+    _invalidators.append(fn)
 
 
-async def _branded_link(key: str, filename: str | None, inline: bool, ttl: int) -> Response | None:
-    """A signed storage link to the finished copy, when one has been stored; otherwise None (the API builds it)."""
-    now = time.monotonic()
-    if _branded_present.get(key, 0.0) <= now:
-        if _branded_absent.get(key, 0.0) > now:
-            return None
-        try:
-            found = await ahead(key) is not None
-        except Exception:  # noqa: BLE001 - storage unreachable: fall back to building it
-            return None
-        if not found:
-            _branded_absent[key] = now + BRANDED_ABSENT_SECONDS
-            return None
-        if len(_branded_present) > 5000:
-            _branded_present.clear()
-        _branded_present[key] = now + BRANDED_PRESENT_SECONDS
-    url = await asigned_url(key, ttl, filename, inline)
-    return RedirectResponse(url, status_code=302) if url else None
-
-
-async def _store_branded(key: str, data: bytes) -> None:
+async def _promote(file, original: bytes | None, merged: bytes) -> None:
+    """Make the finished PDF the stored copy, but only when the original is safe in the Telegram backup."""
+    if file.id in _promoting:
+        return
+    _promoting.add(file.id)
     try:
-        await aput(key, data)
-        _branded_present[key] = time.monotonic() + BRANDED_PRESENT_SECONDS
-        _branded_absent.pop(key, None)
+        s = get_settings()
+        if not backups.telegram_enabled(s):
+            return  # nothing safe to fall back on: never replace the only copy
+        sha = getattr(file, "sha256", None)
+        backup_id, message_id = file.backup_telegram_file_id, None
+        if backup_id:
+            try:
+                saved = await asyncio.to_thread(backups.fetch_from_telegram, s, backup_id)
+            except Exception:  # noqa: BLE001
+                log.warning("telegram backup of %s could not be read: keeping the stored copy", file.r2_key, exc_info=True)
+                return
+            if not sha or sha256_hex(saved) != sha:
+                log.warning("telegram backup of %s does not match the stored file: keeping the stored copy", file.r2_key)
+                return
+        else:
+            if original is None or not sha or sha256_hex(original) != sha:
+                return  # no verified original at hand: build every time rather than risk it
+            try:
+                made = await asyncio.to_thread(
+                    backups.backup_to_telegram, s, original, f"{file.id}.pdf", f"original {file.r2_key}"
+                )
+            except Exception:  # noqa: BLE001
+                log.warning("could not back up %s to Telegram: keeping the stored copy", file.r2_key, exc_info=True)
+                return
+            backup_id, message_id = made.file_id, made.message_id
+        await aput(file.r2_key, merged)
+        values: dict = {"needs_covers": False, "size_bytes": len(merged)}
+        if message_id is not None:
+            values.update(backup_telegram_file_id=backup_id, backup_telegram_message_id=message_id)
+        async with get_session_factory()() as session:
+            await session.execute(update(File).where(File.id == file.id, File.needs_covers.is_(True)).values(**values))
+            await session.commit()
+        for fn in _invalidators:
+            fn()
+        log.info("stored the finished copy of %s (original kept in Telegram)", file.r2_key)
     except Exception:  # noqa: BLE001 - the visitor already has the file; the next one just builds it again
-        log.warning("could not store the finished copy %s", key, exc_info=True)
+        log.warning("could not store the finished copy of %s", file.r2_key, exc_info=True)
+    finally:
+        _promoting.discard(file.id)
 
 
-def _store_task(storage, key: str, data: bytes) -> BackgroundTask | None:
-    return None if isinstance(storage, LocalStorage) else BackgroundTask(_store_branded, key, data)
+def _promote_task(storage, file, original: bytes | None, merged: bytes) -> BackgroundTask | None:
+    return None if isinstance(storage, LocalStorage) else BackgroundTask(_promote, file, original, merged)
 
 
 async def _with_covers(file: File, data: bytes, cache_key: str, chosen: covers.CoverSet) -> bytes:
@@ -169,18 +191,14 @@ async def file_response(file: File, *, filename: str | None = None, inline: bool
         # "does it exist" request would only add a round trip before the read that tells us the same thing.
         chosen = await covers.current_covers()  # the admin's covers, or the shipped defaults (cached for 30 s)
         cache_key = f"{file.id}:{chosen.version}"
-        branded = _branded_key(file, chosen)
-        if not isinstance(storage, LocalStorage):
-            link = await _branded_link(branded, filename, inline, ttl)  # already built once: send a link, not the bytes
-            if link is not None:
-                return link
         hit = _cache_get(cache_key)
         if hit is not None:
-            return _pdf(hit, filename, inline, _store_task(storage, branded, hit))
+            return _pdf(hit, filename, inline, _promote_task(storage, file, None, hit))
         reachable = True
         try:
-            merged = await _with_covers(file, await aget(file.r2_key), cache_key, chosen)
-            return _pdf(merged, filename, inline, _store_task(storage, branded, merged))
+            original = await aget(file.r2_key)
+            merged = await _with_covers(file, original, cache_key, chosen)
+            return _pdf(merged, filename, inline, _promote_task(storage, file, original, merged))
         except ApiError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -189,7 +207,7 @@ async def file_response(file: File, *, filename: str | None = None, inline: bool
         data = await _telegram_bytes(file, reachable)
         if data is not None:
             merged = await _with_covers(file, data, cache_key, chosen)
-            return _pdf(merged, filename, inline, _store_task(storage, branded, merged))
+            return _pdf(merged, filename, inline, _promote_task(storage, file, data, merged))
         raise ApiError(503, "File temporarily unavailable")
 
     # Older files that carry their covers inside: hand out a short-lived signed link (checked first).

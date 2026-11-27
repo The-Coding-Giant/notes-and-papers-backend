@@ -8,6 +8,9 @@ Files stored without their cover pages (`needs_covers`) are read, wrapped in the
 itself, from storage or from the Telegram copy alike. The finished PDFs are kept in a small in-memory cache, so a paper that
 was just served is served again at once.
 
+Order of attempts for a paper kept in the NEW bucket (`file.in_new_bucket`): the new bucket first, then the old bucket (the
+logic below), then the Telegram backup. A paper that is not kept there goes straight to the old bucket.
+
 Once a paper has been built and sent, the finished PDF REPLACES the stored one (same key, so storage does not grow) and the
 file is marked as carrying its covers: every later visitor is sent a signed storage link and the PDF no longer travels
 through the API (Render counts each byte it sends against a small monthly allowance). The untouched original stays in the
@@ -36,7 +39,18 @@ from app.db.session import get_session_factory
 from app.pdf.branding import _path as add_covers_path
 from app.pdf.branding import add_covers
 from app.services import backups, covers, notify
-from app.services.storage import LocalStorage, aget, ahead, aput, asigned_url, get_storage, sha256_hex
+from app.services.storage import (
+    LocalStorage,
+    aget,
+    ahead,
+    anew_head,
+    anew_signed_url,
+    aput,
+    asigned_url,
+    get_new_storage,
+    get_storage,
+    sha256_hex,
+)
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +99,38 @@ def _pdf(data: bytes, filename: str | None, inline: bool, background: Background
         headers={"Content-Disposition": _disposition(filename, inline), "Cache-Control": "no-store"},
         background=background,
     )
+
+
+# ---- The new bucket: a finished copy of the most downloaded papers, tried before anything else.
+NEW_PRESENT_SECONDS = 6 * 3600
+NEW_ABSENT_SECONDS = 120  # after a failure the old bucket is used for a while instead of asking the new one again
+_new_present_until: dict[str, float] = {}
+_new_failed_until: dict[str, float] = {}
+
+
+async def _new_bucket_link(file, filename: str | None, inline: bool, ttl: int) -> Response | None:
+    """A signed link to the finished copy in the new bucket, or None (anything wrong: the caller tries the old bucket)."""
+    if get_new_storage() is None:
+        return None
+    key, now = file.r2_key, time.monotonic()
+    if _new_failed_until.get(key, 0.0) > now:
+        return None
+    try:
+        if _new_present_until.get(key, 0.0) <= now:
+            if await anew_head(key) is None:
+                _new_failed_until[key] = now + NEW_ABSENT_SECONDS
+                log.warning("%s is marked as being in the new bucket but is not there", key)
+                return None
+            if len(_new_present_until) > 5000:
+                _new_present_until.clear()
+            _new_present_until[key] = now + NEW_PRESENT_SECONDS
+        url = await anew_signed_url(key, ttl, filename, inline)
+    except Exception:  # noqa: BLE001 - new bucket down, over its allowance, or keys wrong: the old bucket takes over
+        _new_failed_until[key] = now + NEW_ABSENT_SECONDS
+        _new_present_until.pop(key, None)
+        log.warning("new bucket could not serve %s: trying the old bucket", key, exc_info=True)
+        return None
+    return RedirectResponse(url, status_code=302) if url else None
 
 
 # ---- Replacing the stored paper by the finished one (see the module docstring).
@@ -212,6 +258,10 @@ def _object_missing(error: Exception) -> bool:
 
 
 async def file_response(file: File, *, filename: str | None = None, inline: bool = False, ttl: int = 300) -> Response:
+    if getattr(file, "in_new_bucket", False):
+        link = await _new_bucket_link(file, filename, inline, ttl)
+        if link is not None:
+            return link
     storage = get_storage()
     if isinstance(storage, LocalStorage) and not file.needs_covers:
         return FileResponse(

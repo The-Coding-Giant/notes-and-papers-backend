@@ -417,6 +417,17 @@ async def cmd_promote_covers(args) -> int:
     return 0
 
 
+async def cmd_new_bucket_sync(args) -> int:
+    """Keep the finished PDFs of the most downloaded papers in the new bucket (see app/ingest/new_bucket.py)."""
+    from app.ingest.new_bucket import sync_new_bucket
+
+    async with db.get_session_factory()() as s:
+        result = await sync_new_bucket(s, top=args.top, apply=args.apply, rebuild=args.rebuild)
+    for k, v in result.items():
+        print(f"{k}: {v}")
+    return 0
+
+
 async def cmd_seed(_) -> int:
     async with db.get_session_factory()() as s:
         print(await seed(s))
@@ -478,6 +489,10 @@ def main(argv: list[str] | None = None) -> int:
     pc = sub.add_parser("promote-covers", help="build the finished PDF (with covers) of the most downloaded papers in advance")
     pc.add_argument("--top", type=int, default=100, help="how many of the most downloaded papers (default 100)")
     pc.add_argument("--apply", action="store_true", help="really replace the stored files (without it nothing is changed)")
+    nb = sub.add_parser("new-bucket-sync", help="keep the finished PDFs of the most downloaded papers in the new Backblaze bucket")
+    nb.add_argument("--top", type=int, default=100, help="how many of the most downloaded papers in total (default 100; later 500)")
+    nb.add_argument("--apply", action="store_true", help="really upload and mark them (without it nothing is changed)")
+    nb.add_argument("--rebuild", action="store_true", help="redo papers already in the new bucket (after the covers changed)")
     sub.add_parser("clean-local", help="delete PDFs kept on this machine (previews); files live in Backblaze")
     lm = sub.add_parser("learn-mark", help="save a watermark picture so it is removed wherever it appears in a page")
     lm.add_argument("--pdf", required=True)
@@ -492,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     handler = {
         "repair-metadata": cmd_repair_metadata,
         "run": cmd_run, "seo-sync": cmd_seo_sync, "digest": cmd_digest, "weekly-report": cmd_weekly,
-        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "promote-covers": cmd_promote_covers, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
+        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "promote-covers": cmd_promote_covers, "new-bucket-sync": cmd_new_bucket_sync, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
     }[args.cmd]
 
     async def _main() -> int:

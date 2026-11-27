@@ -178,6 +178,8 @@ class File(Base):
     backup_telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
     backup_drive_file_id: Mapped[str | None] = mapped_column(Text)
     needs_covers: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))  # covers are added when served
+    # A finished copy (with covers) is also kept in the NEW bucket, under the same key, and is tried first when served.
+    in_new_bucket: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
 class Paper(Base):

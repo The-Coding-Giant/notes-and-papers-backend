@@ -60,6 +60,14 @@ class Settings(BaseSettings):
     backblaze_endpoint: str = ""  # e.g. https://s3.us-west-004.backblazeb2.com
     storage_public_base: str = ""  # optional public URL of the bucket (thumbnails)
 
+    # The NEW bucket (a second Backblaze account) holds the finished PDFs of the most downloaded papers. A paper marked
+    # `files.in_new_bucket` is served from it first; if that fails the old bucket above is tried, then the Telegram backup.
+    # Every paper not marked goes straight to the old bucket. Leave these empty to switch the new bucket off.
+    new_backblaze_key_id: str = ""
+    new_backblaze_application_key: str = ""
+    new_backblaze_bucket: str = ""
+    new_backblaze_endpoint: str = ""  # e.g. https://s3.eu-central-003.backblazeb2.com
+
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     telegram_backup_channel_id: str = ""
@@ -180,6 +188,10 @@ class Settings(BaseSettings):
     @property
     def storage_configured(self) -> bool:
         return bool(self.backblaze_key_id and self.backblaze_application_key)
+
+    @property
+    def new_storage_configured(self) -> bool:
+        return bool(self.new_backblaze_key_id and self.new_backblaze_application_key)
 
     @property
     def dev_auth_enabled(self) -> bool:

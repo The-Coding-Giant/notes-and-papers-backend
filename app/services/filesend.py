@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import UTC, datetime
 from collections import OrderedDict
 from collections.abc import Callable
 
@@ -115,7 +116,24 @@ def _skip(bucket: str) -> bool:
     return _tripped_until.get(bucket, 0.0) > time.monotonic()
 
 
+# When either bucket refuses a request (normally its daily allowance, which Backblaze resets at 00:00 UTC), visitors without an
+# account get no free downloads for the rest of that UTC day: signed-in visitors keep working, and the Telegram backup serves
+# them. The day is remembered here, so the rule ends by itself when the day changes.
+_limit_day: str | None = None
+
+
+def _utc_day() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%d")
+
+
+def storage_limit_reached() -> bool:
+    """True from the first storage refusal until 00:00 UTC (when Backblaze's daily allowance starts again)."""
+    return _limit_day == _utc_day()
+
+
 def _trip(bucket: str) -> None:
+    global _limit_day
+    _limit_day = _utc_day()
     _tripped_until[bucket] = time.monotonic() + TRIP_SECONDS
     _probe_at[bucket] = 0.0
     log.warning("%s bucket stopped answering: skipping it for %d s", bucket, TRIP_SECONDS)

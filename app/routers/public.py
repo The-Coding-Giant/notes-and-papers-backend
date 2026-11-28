@@ -43,7 +43,7 @@ from app.services.chat import (
     find_user_conversation,
     load_conversation_messages,
 )
-from app.services.filesend import file_response, on_file_changed
+from app.services.filesend import file_response, on_file_changed, storage_limit_reached
 from app.services.queries import SUMMARY_COLUMNS, published_papers, to_summary, visible_papers
 from app.services.search import SearchFilters, get_search_backend
 
@@ -397,6 +397,8 @@ async def download_paper(
     secret = get_settings().revalidate_secret
     free_ok = bool(secret) and secrets.compare_digest(free_pass, secret)
     if user is None and not inline and not free_ok:  # the site sends visitors to /login?next=...
+        raise ApiError(401, "Sign in to download", headers={"WWW-Authenticate": "Bearer"})
+    if user is None and not inline and storage_limit_reached():  # storage refused today: no free downloads until 00:00 UTC
         raise ApiError(401, "Sign in to download", headers={"WWW-Authenticate": "Bearer"})
     # Which paper and which stored file: remembered for a short while, so a repeat request does no database work.
     now = time.monotonic()

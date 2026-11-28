@@ -1,7 +1,7 @@
 """Admin / moderator API (docs/projectflow.md sections 12-13).
 
 Moderators: review queue, content moderation, uploads, reports. Admins: everything else.
-Every state change writes an audit_log row.
+Every state change writes an audit_log row when AUDIT_LOG_ENABLED is true (off by default).
 """
 
 from __future__ import annotations
@@ -79,6 +79,9 @@ def _now() -> datetime:
 
 
 async def audit(session: AsyncSession, actor: CurrentUser, action: str, entity: str, entity_id: Any, diff: dict | None = None) -> None:
+    """Record an admin action. Switched off by default (AUDIT_LOG_ENABLED): the calls stay, nothing is stored."""
+    if not get_settings().audit_log_enabled:
+        return
     session.add(AuditLog(actor_id=actor.id, action=action, entity=entity, entity_id=str(entity_id), diff=diff))
 
 

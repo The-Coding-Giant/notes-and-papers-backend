@@ -76,6 +76,7 @@ class Settings(BaseSettings):
 
     next_public_site_url: str = "http://localhost:3010"
     revalidate_secret: str = ""
+    audit_log_enabled: bool = False  # admin actions are not recorded (the owner does not need the audit log)
     internal_api_token: str = ""
     indexnow_key: str = ""
 

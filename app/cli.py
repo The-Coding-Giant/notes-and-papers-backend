@@ -443,6 +443,17 @@ async def cmd_rollup_events(args) -> int:
     return 0
 
 
+async def cmd_purge_old_data(args) -> int:
+    """Delete idle support chats (7+ days) and the audit log (see app/services/retention.py)."""
+    from app.services.retention import purge_old_data
+
+    async with db.get_session_factory()() as s:
+        result = await purge_old_data(s, apply=args.apply)
+    for k, v in result.items():
+        print(f"{k}: {v}")
+    return 0
+
+
 async def cmd_seed(_) -> int:
     async with db.get_session_factory()() as s:
         print(await seed(s))
@@ -511,6 +522,8 @@ def main(argv: list[str] | None = None) -> int:
     ru = sub.add_parser("rollup-events", help="store daily analytics summaries in the new bucket and delete old event detail")
     ru.add_argument("--apply", action="store_true", help="really store and delete (without it nothing is changed)")
     ru.add_argument("--keep-days", type=int, default=3, help="days of detailed events to keep in the database (default 3)")
+    po = sub.add_parser("purge-old-data", help="delete support chats idle for 7+ days and the audit log")
+    po.add_argument("--apply", action="store_true", help="really delete (without it nothing is changed)")
     sub.add_parser("clean-local", help="delete PDFs kept on this machine (previews); files live in Backblaze")
     lm = sub.add_parser("learn-mark", help="save a watermark picture so it is removed wherever it appears in a page")
     lm.add_argument("--pdf", required=True)
@@ -525,7 +538,7 @@ def main(argv: list[str] | None = None) -> int:
     handler = {
         "repair-metadata": cmd_repair_metadata,
         "run": cmd_run, "seo-sync": cmd_seo_sync, "digest": cmd_digest, "weekly-report": cmd_weekly,
-        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "promote-covers": cmd_promote_covers, "rollup-events": cmd_rollup_events, "new-bucket-sync": cmd_new_bucket_sync, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
+        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "promote-covers": cmd_promote_covers, "rollup-events": cmd_rollup_events, "purge-old-data": cmd_purge_old_data, "new-bucket-sync": cmd_new_bucket_sync, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
     }[args.cmd]
 
     async def _main() -> int:

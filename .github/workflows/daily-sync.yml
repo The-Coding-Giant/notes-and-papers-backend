@@ -99,3 +99,9 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         run: python -m app.cli rollup-events --apply
+      # Delete support chats idle for 7+ days (with their messages) and the audit log.
+      - name: Delete old chats and audit log
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python -m app.cli purge-old-data --apply

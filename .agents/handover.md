@@ -1,3 +1,12 @@
+# Handover (2026-11-28, database size / analytics summaries)
+
+- **Why:** Supabase free = 500 MB. `events` grew ~15-20 MB/day (390k rows in 5 weeks) and `papers` holds ~190 MB of search data (`search_vector` 72 MB, `content_text` 44 MB, GIN index 45 MB).
+- **Daily summaries (`app/services/rollup.py`, CLI `rollup-events [--apply] [--keep-days 3]`):** every complete UTC day older than KEEP_RAW_DAYS=3 becomes one small JSON (`stats/daily/<day>.json`, 0.1-6 KB; totals, visits, top pages/sources/papers) plus `stats/index.json` (all days, ~60 KB for 36 days) in the NEW bucket (`NEW_BACKBLAZE_*`). The raw `events` rows of those days are deleted in 20k chunks, only after the summary is stored and its size checked. Nightly step "Summarize analytics" in `daily-sync.yml` (needs the `NEW_BACKBLAZE_*` repository secrets; `continue-on-error`).
+- **Readers:** `GET /admin/analytics` and `ranked_downloads` (insights) use live events for recent days and `rollup.read_archive` (index cached 10 min, never raises) for older ones; the response has `archive` info shown as a note on the admin Analytics page. `downloads_total` (overview) = sum of `papers.download_count`; the overview downloads chart fills old days from the archive. If the bucket is unreachable the pages show live days only.
+- **Done in production 2026-11-28:** 36 days summarized and verified day by day against the table (all 36 match); 193,221 old events deleted; `events` compacted (drop secondary index, `VACUUM FULL`, recreate `events_type_time_idx`): database 425 MB -> 368 MB.
+- **Pending (needs the owner's go-ahead):** cut `papers.content_text` to 3000 chars (measured: search column 71.7 -> 14.7 MB, text 43.5 -> 13.2 MB, `papers_fts` index smaller), then `VACUUM FULL papers` with the GIN index dropped first (keeps the temporary copy under 500 MB; locks `papers` for seconds, run off-peak). New text is capped at 3000 chars by a `Paper.content_text` validator (`CONTENT_TEXT_LIMIT`) and by `ocr.py`.
+- Lesson: deleting rows does not shrink the database; only `VACUUM FULL` (or a rewrite) returns the disk space, and it needs room for a compact copy.
+
 # Handover (2026-11-27, storage / bandwidth pass)
 
 ## What changed today (backend)

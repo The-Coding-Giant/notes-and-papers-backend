@@ -41,6 +41,10 @@ jobs:
       BACKBLAZE_APPLICATION_KEY: ${{ secrets.BACKBLAZE_APPLICATION_KEY }}
       BACKBLAZE_BUCKET: ${{ secrets.BACKBLAZE_BUCKET }}
       BACKBLAZE_ENDPOINT: ${{ secrets.BACKBLAZE_ENDPOINT }}
+      NEW_BACKBLAZE_KEY_ID: ${{ secrets.NEW_BACKBLAZE_KEY_ID }}
+      NEW_BACKBLAZE_APPLICATION_KEY: ${{ secrets.NEW_BACKBLAZE_APPLICATION_KEY }}
+      NEW_BACKBLAZE_BUCKET: ${{ secrets.NEW_BACKBLAZE_BUCKET }}
+      NEW_BACKBLAZE_ENDPOINT: ${{ secrets.NEW_BACKBLAZE_ENDPOINT }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       TELEGRAM_BACKUP_CHANNEL_ID: ${{ secrets.TELEGRAM_BACKUP_CHANNEL_ID }}
@@ -88,3 +92,10 @@ jobs:
           name: reports
           path: data/reports/
           if-no-files-found: ignore
+      # Boil yesterday's analytics down to a small summary kept in the new bucket, then delete detail older than 3 days (the
+      # database has a small free quota). It never fails the night: if the bucket cannot be reached it just tries again tomorrow.
+      - name: Summarize analytics
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python -m app.cli rollup-events --apply

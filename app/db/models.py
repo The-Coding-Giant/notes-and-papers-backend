@@ -24,7 +24,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 
 class Base(DeclarativeBase):
@@ -182,6 +182,11 @@ class File(Base):
     in_new_bucket: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
+# The extracted text of a paper feeds the search column. Only the start of a paper (subject, exam, instructions, first
+# questions) is useful for search, and the database has a small free quota, so no more than this is stored.
+CONTENT_TEXT_LIMIT = 3000
+
+
 class Paper(Base):
     __tablename__ = "papers"
     __table_args__ = (
@@ -241,6 +246,10 @@ class Paper(Base):
             persisted=True,
         ),
     )
+
+    @validates("content_text")
+    def _cap_content_text(self, _key: str, value: str | None) -> str | None:
+        return value[:CONTENT_TEXT_LIMIT] if value else value
 
     subject: Mapped[Subject | None] = relationship()
     course: Mapped[Course | None] = relationship()

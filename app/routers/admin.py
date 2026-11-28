@@ -51,7 +51,7 @@ from app.db.models import (
 from app.db.session import get_session
 from app.schemas import admin as A
 from app.schemas.public import Paginated
-from app.services import covers, github, seo
+from app.services import covers, github, rollup, seo
 from app.services.chat import load_conversation_messages
 from app.services.filesend import file_response
 from app.services.insights import ranked_downloads, ranked_searches
@@ -896,6 +896,19 @@ async def _daily(session: AsyncSession, col, table_filter, days: int) -> list[di
     ]
 
 
+async def _downloads_chart(session: AsyncSession, days: int) -> list[dict]:
+    """Downloads per day: live for the recent days, from the stored daily summaries for older ones."""
+    chart = await _daily(session, Event.created_at, [Event.type == "download_success"], days)
+    reaches_archive, first_day = rollup.covers_archive(days)
+    if reaches_archive:
+        arc = await rollup.read_archive(first_day, rollup.raw_cutoff())
+        archived = {r["day"]: r["n"] for r in arc.daily if r["type"] == "download_success"}
+        for point in chart:
+            if point["date"] < rollup.raw_cutoff().isoformat():
+                point["count"] = archived.get(point["date"], 0)
+    return chart
+
+
 @router.get("/overview", dependencies=admin_only)
 async def overview(days: int = Query(default=30, ge=1, le=90), session: AsyncSession = Depends(get_session)):
     now = _now()
@@ -915,7 +928,8 @@ async def overview(days: int = Query(default=30, ge=1, le=90), session: AsyncSes
         "papers_new_week": await count(Paper.created_at >= week_ago),
         "missing_from_source": await count(Paper.missing_from_source.is_(True)),
         "failed_runs_24h": await count(CrawlRun.status == RunStatus.failed, CrawlRun.created_at >= day_ago, col=CrawlRun.id),
-        "downloads_total": await count(Event.type == "download_success", col=Event.id),
+        # The all-time total comes from the papers' own counters: the event detail is deleted after a few days.
+        "downloads_total": int((await session.execute(select(func.coalesce(func.sum(Paper.download_count), 0)))).scalar_one()),
         "downloads_7d": await count(Event.type == "download_success", Event.created_at >= week_ago, col=Event.id),
         "downloads_today": await count(Event.type == "download_success", Event.created_at >= day_ago, col=Event.id),
         "searches_total": await count(col=SearchLog.id),
@@ -938,7 +952,7 @@ async def overview(days: int = Query(default=30, ge=1, le=90), session: AsyncSes
         "charts": {
             "new_papers": await _daily(session, Paper.created_at, [], days),
             "searches": await _daily(session, SearchLog.created_at, [], days),
-            "downloads": await _daily(session, Event.created_at, [Event.type == "download_success"], days),
+            "downloads": await _downloads_chart(session, days),
         },
     }
 

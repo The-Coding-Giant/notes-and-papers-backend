@@ -21,7 +21,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import ROOT
-from app.db.models import Exam, File, Paper, RightsStatus
+from app.db.models import CONTENT_TEXT_LIMIT, Exam, File, Paper, RightsStatus
 from app.services.queries import visible_papers
 from app.services.storage import get_storage
 
@@ -188,7 +188,7 @@ async def ocr_scanned_papers(
         if dry_run:
             progress(f"[{i}/{len(rows)}] {slug} [{model}] {words} words: {text[:140]!r}")
         else:
-            await session.execute(update(Paper).where(Paper.id == paper_id).values(content_text=text))
+            await session.execute(update(Paper).where(Paper.id == paper_id).values(content_text=text[:CONTENT_TEXT_LIMIT]))
             await session.execute(update(File).where(File.id == file_id).values(text_extracted=True))
             await session.commit()
             progress(f"[{i}/{len(rows)}] saved {slug} [{model}] {words} words")

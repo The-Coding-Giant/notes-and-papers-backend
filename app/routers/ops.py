@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -18,6 +19,7 @@ from app.core.errors import ApiError
 from app.core.ratelimit import rate_limit
 from app.db.models import Event, Job, RunStatus
 from app.db.session import get_session, get_session_factory
+from app.services import rollup
 from app.services.insights import ranked_downloads, ranked_searches
 from app.services.revalidate import revalidate
 
@@ -114,7 +116,12 @@ async def ingest_event(body: EventIn, user: CurrentUser | None = Depends(get_opt
 
 @admin.get("/analytics")
 async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncSession = Depends(get_session)):
+    """Live numbers from the events table for the recent days; days older than that come from the daily summaries stored in
+    the new Backblaze bucket (see app/services/rollup.py)."""
     since = datetime.now(UTC) - timedelta(days=days)
+    reaches_archive, first_day = rollup.covers_archive(days)
+    if reaches_archive:  # the detail of older days is gone: query only what is still in the table
+        since = max(since, rollup.start_of(rollup.raw_cutoff()))
 
     async def rows(sql: str, **params):
         return [dict(r._mapping) for r in (await session.execute(text(sql), {"since": since, **params})).all()]
@@ -155,6 +162,16 @@ async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncS
     top_searches = [{**row, "n": row["count"]} for row in await ranked_searches(session, days)]
     top_papers = await ranked_downloads(session, days)
     sessions = (await session.execute(text("select count(distinct session_id) from events where created_at >= :since"), {"since": since})).scalar_one()
+    archive_info = None
+    if reaches_archive:
+        arc = await rollup.read_archive(first_day, rollup.raw_cutoff())
+        archive_info = arc.info()
+        for kind, n in arc.totals.items():
+            totals[kind] = totals.get(kind, 0) + n
+        sessions += arc.sessions
+        daily += [{"day": r["day"], "type": r["type"], "n": r["n"]} for r in arc.daily]
+        top_pages = [{"path": p, "n": n} for p, n in (Counter({r["path"]: r["n"] for r in top_pages}) + arc.pages).most_common(15)]
+        top_sources = [{"src": k, "n": n} for k, n in (Counter({r["src"]: r["n"] for r in top_sources}) + arc.sources).most_common(15)]
     funnel = [
         {"step": "Resource views", "n": totals.get("resource_view", 0)},
         {"step": "Download clicks", "n": totals.get("download_attempt", 0)},
@@ -162,7 +179,7 @@ async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncS
         {"step": "Downloads", "n": totals.get("download_success", 0)},
     ]
     return {"days": days, "totals": totals, "sessions": sessions, "daily": daily, "hourly": hourly, "top_pages": top_pages, "top_sources": top_sources,
-            "top_searches": top_searches, "top_papers": top_papers, "funnel": funnel}
+            "top_searches": top_searches, "top_papers": top_papers, "funnel": funnel, "archive": archive_info}
 
 
 # ---------------------------------------------------------------------------------------- scrape + import jobs

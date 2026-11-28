@@ -1,4 +1,5 @@
-"""Keep the finished PDF (paper + front and back cover) of the most downloaded papers in the NEW Backblaze bucket.
+"""Keep the finished PDF (paper + front and back cover) of the most downloaded papers in an extra Backblaze bucket: the NEW
+(second) one or, with bucket="third", the THIRD one (marks `files.in_third_bucket` instead of `files.in_new_bucket`).
 
 Papers marked `files.in_new_bucket` are served from the new bucket first (see services/filesend.py); a paper that is not marked
 is served from the old bucket as before. Running this again with a bigger `--top` (100, then 500, ...) adds the next papers;
@@ -25,7 +26,7 @@ from app.db.models import File, Paper, PaperStatus
 from app.pdf.branding import add_covers
 from app.services import backups, covers
 from app.services.filesend import _has_covers
-from app.services.storage import aget, ahead, anew_head, anew_put, aput, get_new_storage, sha256_hex
+from app.services.storage import aget, ahead, aput, bucket_head, bucket_put, get_extra_storage, sha256_hex
 
 
 async def _source(s, key: str, sha: str, backup_id: str | None) -> tuple[bytes | None, str]:
@@ -44,17 +45,22 @@ async def _source(s, key: str, sha: str, backup_id: str | None) -> tuple[bytes |
 
 
 async def sync_new_bucket(
-    session: AsyncSession, *, top: int = 100, apply: bool = False, rebuild: bool = False, log: Callable[[str], None] = print
+    session: AsyncSession, *, top: int = 100, apply: bool = False, rebuild: bool = False, bucket: str = "new",
+    log: Callable[[str], None] = print
 ) -> dict:
     s = get_settings()
-    if not s.new_storage_configured or get_new_storage() is None:
-        raise RuntimeError("The new bucket is not configured: set NEW_BACKBLAZE_KEY_ID, NEW_BACKBLAZE_APPLICATION_KEY, "
-                           "NEW_BACKBLAZE_BUCKET and NEW_BACKBLAZE_ENDPOINT.")
+    if bucket not in ("new", "third"):
+        raise ValueError("bucket must be 'new' or 'third'")
+    flag = File.in_third_bucket if bucket == "third" else File.in_new_bucket
+    flag_name = "in_third_bucket" if bucket == "third" else "in_new_bucket"
+    if get_extra_storage(bucket) is None:
+        raise RuntimeError(f"The {bucket} bucket is not configured: set {bucket.upper()}_BACKBLAZE_KEY_ID, "
+                           f"{bucket.upper()}_BACKBLAZE_APPLICATION_KEY, {bucket.upper()}_BACKBLAZE_BUCKET and {bucket.upper()}_BACKBLAZE_ENDPOINT.")
     downloads = func.max(Paper.download_count).label("downloads")
     views = func.max(Paper.view_count).label("views")
     rows = (
         await session.execute(
-            select(File.id, File.sha256, File.r2_key, File.backup_telegram_file_id, File.in_new_bucket, File.needs_covers, downloads, func.min(Paper.slug))
+            select(File.id, File.sha256, File.r2_key, File.backup_telegram_file_id, flag, File.needs_covers, downloads, func.min(Paper.slug))
             .join(Paper, Paper.file_id == File.id)
             .where(Paper.status == PaperStatus.published)
             .group_by(File.id)
@@ -92,17 +98,17 @@ async def sync_new_bucket(
             log(f"{tag}: would upload {len(data) / 1024:.0f} KB (from the {origin})")
             continue
         try:
-            await anew_put(key, data)
-            stored = await anew_head(key)
+            await bucket_put(bucket, key, data)
+            stored = await bucket_head(bucket, key)
         except Exception as e:  # noqa: BLE001
             out["failed"] += 1
-            log(f"{tag}: FAILED, upload to the new bucket: {e}")
+            log(f"{tag}: FAILED, upload to the bucket: {e}")
             continue
         if stored != len(data):
             out["failed"] += 1
-            log(f"{tag}: FAILED, the new bucket reports {stored} bytes, expected {len(data)}")
+            log(f"{tag}: FAILED, the bucket reports {stored} bytes, expected {len(data)}")
             continue
-        values: dict = {"in_new_bucket": True}
+        values: dict = {flag_name: True}
         note = ""
         # Also finish the old bucket's copy, so that if the new bucket ever fails the old one hands out a link instead of the
         # API building the PDF. Only when the original is verified in Telegram (it is the source here, checked by its SHA-256).
@@ -119,6 +125,6 @@ async def sync_new_bucket(
         out["uploaded"] += 1
         out["bytes"] += len(data)
         log(f"{tag}: uploaded {len(data) / 1024:.0f} KB (from the {origin}) and marked{note}")
-    total = (await session.execute(select(func.count()).select_from(File).where(File.in_new_bucket.is_(True)))).scalar_one()
-    out["in_new_bucket_total"] = total
+    total = (await session.execute(select(func.count()).select_from(File).where(flag.is_(True)))).scalar_one()
+    out[f"{flag_name}_total"] = total
     return out

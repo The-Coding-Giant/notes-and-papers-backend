@@ -52,4 +52,8 @@ All variables are loaded from `.env` via `pydantic-settings` in `app/core/config
 | `NEW_BACKBLAZE_KEY_ID` | String | `""` | No | Yes | Key id of a key limited to the NEW bucket (second Backblaze account). Not the master key (S3 rejects it). |
 | `NEW_BACKBLAZE_APPLICATION_KEY` | String | `""` | No | Yes | Secret of that key. Empty key id/secret = new bucket off. |
 | `NEW_BACKBLAZE_BUCKET` | String | `""` | No | No | New bucket name (`firstpdfvault`). |
+| `THIRD_BACKBLAZE_KEY_ID` | String | `""` | No | Yes | Key id of a key limited to the THIRD bucket (third Backblaze account). Tried first for `files.in_third_bucket`; order third -> new -> old -> Telegram. |
+| `THIRD_BACKBLAZE_APPLICATION_KEY` | String | `""` | No | Yes | Secret of that key. Empty = third bucket off. |
+| `THIRD_BACKBLAZE_BUCKET` | String | `""` | No | No | Third bucket name (`my-third-bucket`). |
+| `THIRD_BACKBLAZE_ENDPOINT` | String | `""` | No | No | Its S3 endpoint (`https://s3.us-east-005.backblazeb2.com`). |
 | `NEW_BACKBLAZE_ENDPOINT` | String | `""` | No | No | Its S3 endpoint, e.g. `https://s3.eu-central-003.backblazeb2.com`. |

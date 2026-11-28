@@ -180,6 +180,7 @@ class File(Base):
     needs_covers: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))  # covers are added when served
     # A finished copy (with covers) is also kept in the NEW bucket, under the same key, and is tried first when served.
     in_new_bucket: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    in_third_bucket: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
 # The extracted text of a paper feeds the search column. Only the start of a paper (subject, exam, instructions, first

@@ -409,7 +409,7 @@ async def download_paper(
         # Paper and its file in one query: every extra round trip to the database costs time the visitor waits.
         row = (
             await session.execute(
-                select(Paper.id, Paper.slug, File.id, File.r2_key, File.needs_covers, File.backup_telegram_file_id, File.sha256, File.in_new_bucket)
+                select(Paper.id, Paper.slug, File.id, File.r2_key, File.needs_covers, File.backup_telegram_file_id, File.sha256, File.in_new_bucket, File.in_third_bucket)
                 .select_from(Paper).outerjoin(File, File.id == Paper.file_id)
                 .where(Paper.slug == slug, PUBLISHED)
             )
@@ -417,7 +417,7 @@ async def download_paper(
         if row is None:
             raise ApiError(404, "Paper not found")
         paper_id, paper_slug = row[0], row[1]
-        file = _StoredFile(row[2], row[3], bool(row[4]), row[5], row[6], bool(row[7])) if row[2] is not None else None
+        file = _StoredFile(row[2], row[3], bool(row[4]), row[5], row[6], bool(row[7]), bool(row[8])) if row[2] is not None else None
         if len(_file_lookup) > 5000:
             _file_lookup.clear()
         _file_lookup[slug] = (now, paper_id, paper_slug, file)
@@ -450,6 +450,7 @@ class _StoredFile:
     backup_telegram_file_id: str | None
     sha256: str | None = None
     in_new_bucket: bool = False
+    in_third_bucket: bool = False
 
 
 FILE_LOOKUP_SECONDS = 30

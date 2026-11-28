@@ -68,6 +68,13 @@ class Settings(BaseSettings):
     new_backblaze_bucket: str = ""
     new_backblaze_endpoint: str = ""  # e.g. https://s3.eu-central-003.backblazeb2.com
 
+    # The THIRD bucket (a third Backblaze account) is tried before all others for the papers marked `files.in_third_bucket`.
+    # Order of attempts: third -> new -> old -> Telegram backup. Leave these empty to switch it off.
+    third_backblaze_key_id: str = ""
+    third_backblaze_application_key: str = ""
+    third_backblaze_bucket: str = ""
+    third_backblaze_endpoint: str = ""  # e.g. https://s3.us-east-005.backblazeb2.com
+
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     telegram_backup_channel_id: str = ""
@@ -193,6 +200,10 @@ class Settings(BaseSettings):
     @property
     def new_storage_configured(self) -> bool:
         return bool(self.new_backblaze_key_id and self.new_backblaze_application_key)
+
+    @property
+    def third_storage_configured(self) -> bool:
+        return bool(self.third_backblaze_key_id and self.third_backblaze_application_key)
 
     @property
     def dev_auth_enabled(self) -> bool:

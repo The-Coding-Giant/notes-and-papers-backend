@@ -422,7 +422,7 @@ async def cmd_new_bucket_sync(args) -> int:
     from app.ingest.new_bucket import sync_new_bucket
 
     async with db.get_session_factory()() as s:
-        result = await sync_new_bucket(s, top=args.top, apply=args.apply, rebuild=args.rebuild)
+        result = await sync_new_bucket(s, top=args.top, apply=args.apply, rebuild=args.rebuild, bucket=args.bucket)
     for k, v in result.items():
         print(f"{k}: {v}")
     return 0
@@ -518,6 +518,7 @@ def main(argv: list[str] | None = None) -> int:
     nb = sub.add_parser("new-bucket-sync", help="keep the finished PDFs of the most downloaded papers in the new Backblaze bucket")
     nb.add_argument("--top", type=int, default=100, help="how many of the most downloaded papers in total (default 100; later 500)")
     nb.add_argument("--apply", action="store_true", help="really upload and mark them (without it nothing is changed)")
+    nb.add_argument("--bucket", choices=("new", "third"), default="new", help="which extra bucket to fill (default: new)")
     nb.add_argument("--rebuild", action="store_true", help="redo papers already in the new bucket (after the covers changed)")
     ru = sub.add_parser("rollup-events", help="store daily analytics summaries in the new bucket and delete old event detail")
     ru.add_argument("--apply", action="store_true", help="really store and delete (without it nothing is changed)")

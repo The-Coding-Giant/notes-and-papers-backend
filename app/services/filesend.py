@@ -8,8 +8,8 @@ Files stored without their cover pages (`needs_covers`) are read, wrapped in the
 itself, from storage or from the Telegram copy alike. The finished PDFs are kept in a small in-memory cache, so a paper that
 was just served is served again at once.
 
-Order of attempts for a paper kept in the NEW bucket (`file.in_new_bucket`): the new bucket first, then the old bucket (the
-logic below), then the Telegram backup. A paper that is not kept there goes straight to the old bucket.
+Order of attempts: the THIRD bucket (`file.in_third_bucket`), then the NEW bucket (`file.in_new_bucket`), then the old bucket
+(the logic below), then the Telegram backup. A bucket that does not hold the paper, or refuses, is skipped.
 
 Once a paper has been built and sent, the finished PDF REPLACES the stored one (same key, so storage does not grow) and the
 file is marked as carrying its covers: every later visitor is sent a signed storage link and the PDF no longer travels
@@ -44,11 +44,11 @@ from app.services.storage import (
     LocalStorage,
     aget,
     ahead,
-    anew_head,
-    anew_signed_url,
+    bucket_head,
+    bucket_signed_url,
     aput,
     asigned_url,
-    get_new_storage,
+    get_extra_storage,
     get_storage,
     sha256_hex,
 )
@@ -147,35 +147,36 @@ def _probe_due(bucket: str) -> bool:
     return False
 
 
-# ---- The new bucket: a finished copy of the most downloaded papers, tried before anything else.
+# ---- The extra buckets ("third", then "new"): a finished copy of the most downloaded papers, tried before the old bucket.
 NEW_PRESENT_SECONDS = 6 * 3600
-NEW_ABSENT_SECONDS = 120  # a file that is not there is not looked up again for a while; the old bucket is used meanwhile
-_new_present_until: dict[str, float] = {}
-_new_failed_until: dict[str, float] = {}
+NEW_ABSENT_SECONDS = 120  # a file that is not there is not looked up again for a while; the next source is used meanwhile
+_new_present_until: dict[tuple[str, str], float] = {}
+_new_failed_until: dict[tuple[str, str], float] = {}
 
 
-async def _new_bucket_link(file, filename: str | None, inline: bool, ttl: int) -> Response | None:
-    """A signed link to the finished copy in the new bucket, or None (anything wrong: the caller tries the old bucket)."""
-    if get_new_storage() is None or _skip("new"):
+async def _bucket_link(name: str, file, filename: str | None, inline: bool, ttl: int) -> Response | None:
+    """A signed link to the finished copy in the bucket `name`, or None (anything wrong: the caller tries the next source)."""
+    if get_extra_storage(name) is None or _skip(name):
         return None
     key, now = file.r2_key, time.monotonic()
-    if _new_failed_until.get(key, 0.0) > now:
+    mark = (name, key)
+    if _new_failed_until.get(mark, 0.0) > now:
         return None
     try:
-        if _probe_due("new") or _new_present_until.get(key, 0.0) <= now:
-            if await anew_head(key) is None:
-                _new_failed_until[key] = now + NEW_ABSENT_SECONDS
-                _new_present_until.pop(key, None)
-                log.warning("%s is marked as being in the new bucket but is not there", key)
+        if _probe_due(name) or _new_present_until.get(mark, 0.0) <= now:
+            if await bucket_head(name, key) is None:
+                _new_failed_until[mark] = now + NEW_ABSENT_SECONDS
+                _new_present_until.pop(mark, None)
+                log.warning("%s is marked as being in the %s bucket but is not there", key, name)
                 return None
             if len(_new_present_until) > 5000:
                 _new_present_until.clear()
-            _new_present_until[key] = now + NEW_PRESENT_SECONDS
-        url = await anew_signed_url(key, ttl, filename, inline)
-    except Exception:  # noqa: BLE001 - new bucket down, over its allowance, or keys wrong: the old bucket takes over
-        _trip("new")
-        _new_present_until.pop(key, None)
-        log.warning("new bucket could not serve %s: trying the old bucket", key, exc_info=True)
+            _new_present_until[mark] = now + NEW_PRESENT_SECONDS
+        url = await bucket_signed_url(name, key, ttl, filename, inline)
+    except Exception:  # noqa: BLE001 - bucket down, over its allowance, or keys wrong: the next source takes over
+        _trip(name)
+        _new_present_until.pop(mark, None)
+        log.warning("%s bucket could not serve %s: trying the next source", name, key, exc_info=True)
         return None
     return RedirectResponse(url, status_code=302) if url else None
 
@@ -305,10 +306,11 @@ def _object_missing(error: Exception) -> bool:
 
 
 async def file_response(file: File, *, filename: str | None = None, inline: bool = False, ttl: int = 300) -> Response:
-    if getattr(file, "in_new_bucket", False):
-        link = await _new_bucket_link(file, filename, inline, ttl)
-        if link is not None:
-            return link
+    for name, flag in (("third", "in_third_bucket"), ("new", "in_new_bucket")):
+        if getattr(file, flag, False):
+            link = await _bucket_link(name, file, filename, inline, ttl)
+            if link is not None:
+                return link
     storage = get_storage()
     if isinstance(storage, LocalStorage) and not file.needs_covers:
         return FileResponse(

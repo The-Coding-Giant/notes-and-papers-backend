@@ -184,42 +184,48 @@ def set_storage(storage: Storage | None) -> None:
     _storage = storage
 
 
-# The second (new) bucket, in a different Backblaze account. None when it is not configured.
-_new_storage: Storage | None = None
-_new_storage_failed_at = 0.0
+# The extra buckets ("new" = second account, "third" = third account). None when a bucket is not configured.
+_extra: dict[str, Storage | None] = {}
+_extra_failed_at: dict[str, float] = {}
 
 
-def get_new_storage() -> Storage | None:
-    """The new bucket, or None when it is not configured (or could not be set up a moment ago)."""
-    global _new_storage, _new_storage_failed_at
-    if _new_storage is not None:
-        return _new_storage
+def get_extra_storage(name: str) -> Storage | None:
+    """The bucket called `name` ("new" or "third"), or None when it is not configured (or could not be set up a moment ago)."""
+    if _extra.get(name) is not None:
+        return _extra[name]
     s = get_settings()
-    if not s.new_storage_configured:
+    if not getattr(s, f"{name}_storage_configured"):
         return None
     import time
     import types
 
-    if time.monotonic() - _new_storage_failed_at < 60:  # do not retry a broken setup on every request
+    if time.monotonic() - _extra_failed_at.get(name, -1e9) < 60:  # do not retry a broken setup on every request
         return None
     try:
-        _new_storage = B2Storage(
+        _extra[name] = B2Storage(
             types.SimpleNamespace(  # B2Storage only reads these four settings
-                backblaze_endpoint=s.new_backblaze_endpoint,
-                backblaze_bucket=s.new_backblaze_bucket,
-                backblaze_key_id=s.new_backblaze_key_id,
-                backblaze_application_key=s.new_backblaze_application_key,
+                backblaze_endpoint=getattr(s, f"{name}_backblaze_endpoint"),
+                backblaze_bucket=getattr(s, f"{name}_backblaze_bucket"),
+                backblaze_key_id=getattr(s, f"{name}_backblaze_key_id"),
+                backblaze_application_key=getattr(s, f"{name}_backblaze_application_key"),
             )
         )
     except Exception:  # noqa: BLE001
-        _new_storage_failed_at = time.monotonic()
+        _extra_failed_at[name] = time.monotonic()
         return None
-    return _new_storage
+    return _extra[name]
+
+
+def get_new_storage() -> Storage | None:
+    return get_extra_storage("new")
+
+
+def get_third_storage() -> Storage | None:
+    return get_extra_storage("third")
 
 
 def set_new_storage(storage: Storage | None) -> None:
-    global _new_storage
-    _new_storage = storage
+    _extra["new"] = storage
 
 
 # async helpers -------------------------------------------------------------------------------
@@ -244,25 +250,38 @@ async def asigned_url(key: str, expires: int = 300, filename: str | None = None,
     return await asyncio.to_thread(lambda: get_storage().signed_url(key, expires, filename=filename, inline=inline))
 
 
-async def anew_head(key: str) -> int | None:
-    st = get_new_storage()
+def _extra_or_raise(name: str) -> Storage:
+    st = get_extra_storage(name)
     if st is None:
-        raise RuntimeError("new bucket is not configured")
-    return await asyncio.to_thread(st.head, key)
+        raise RuntimeError(f"the {name} bucket is not configured")
+    return st
 
 
-async def anew_put(key: str, data: bytes, content_type: str = "application/pdf") -> None:
-    st = get_new_storage()
-    if st is None:
-        raise RuntimeError("new bucket is not configured")
-    await asyncio.to_thread(st.put, key, data, content_type)
+async def bucket_head(name: str, key: str) -> int | None:
+    return await asyncio.to_thread(_extra_or_raise(name).head, key)
 
 
-async def anew_signed_url(key: str, expires: int = 300, filename: str | None = None, inline: bool = False) -> str | None:
-    st = get_new_storage()
+async def bucket_put(name: str, key: str, data: bytes, content_type: str = "application/pdf") -> None:
+    await asyncio.to_thread(_extra_or_raise(name).put, key, data, content_type)
+
+
+async def bucket_signed_url(name: str, key: str, expires: int = 300, filename: str | None = None, inline: bool = False) -> str | None:
+    st = get_extra_storage(name)
     if st is None:
         return None
     return await asyncio.to_thread(lambda: st.signed_url(key, expires, filename=filename, inline=inline))
+
+
+async def anew_head(key: str) -> int | None:
+    return await bucket_head("new", key)
+
+
+async def anew_put(key: str, data: bytes, content_type: str = "application/pdf") -> None:
+    await bucket_put("new", key, data, content_type)
+
+
+async def anew_signed_url(key: str, expires: int = 300, filename: str | None = None, inline: bool = False) -> str | None:
+    return await bucket_signed_url("new", key, expires, filename, inline)
 
 
 def sha256_hex(data: bytes) -> str:

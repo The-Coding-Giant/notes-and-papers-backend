@@ -71,6 +71,7 @@ SETTING_KEYS = {
     "rate_limits",
     "anomaly_drop_ratio",
     "crawl_config",
+    "download_access",
 }
 
 
@@ -1162,6 +1163,11 @@ async def put_settings(body: dict[str, Any], actor: CurrentUser = Depends(requir
         raise ApiError(422, "auto_publish_confidence must be between 0 and 1")
     if "anomaly_drop_ratio" in body and not (isinstance(body["anomaly_drop_ratio"], (int, float)) and 0 < body["anomaly_drop_ratio"] < 1):
         raise ApiError(422, "anomaly_drop_ratio must be between 0 and 1")
+    if "download_access" in body:
+        from app.services import download_policy
+
+        body["download_access"] = download_policy.clean(body["download_access"])
+        download_policy.forget()
     from sqlalchemy.dialects.postgresql import insert
 
     for k, v in body.items():

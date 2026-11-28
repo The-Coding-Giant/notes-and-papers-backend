@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
 from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,6 +43,7 @@ from app.services.chat import (
     find_user_conversation,
     load_conversation_messages,
 )
+from app.services import download_policy
 from app.services.filesend import file_response, on_file_changed, storage_limit_reached
 from app.services.queries import SUMMARY_COLUMNS, published_papers, to_summary, visible_papers
 from app.services.search import SearchFilters, get_search_backend
@@ -382,6 +383,14 @@ async def get_redirect(entity: Literal["paper"], slug: str, session: AsyncSessio
     return S.RedirectOut(new_slug=row.new_slug, entity=entity)
 
 
+@router.get("/download-policy")
+async def download_policy_(response: Response):
+    """How many papers a visitor without an account may download (the website reads this to count them)."""
+    response.headers["Cache-Control"] = "public, max-age=30"
+    p = await download_policy.get()
+    return {"free_count": p["free_count"] if p["free_enabled"] else 0}
+
+
 @router.get("/papers/{slug}/download", dependencies=[Depends(rate_limit("download", 30, 60))])
 async def download_paper(
     slug: str,
@@ -396,10 +405,12 @@ async def download_paper(
     free_pass = request.headers.get("x-free-download") or ""
     secret = get_settings().revalidate_secret
     free_ok = bool(secret) and secrets.compare_digest(free_pass, secret)
-    if user is None and not inline and not free_ok:  # the site sends visitors to /login?next=...
-        raise ApiError(401, "Sign in to download", headers={"WWW-Authenticate": "Bearer"})
-    if user is None and not inline and storage_limit_reached():  # storage refused today: no free downloads until 00:00 UTC
-        raise ApiError(401, "Sign in to download", headers={"WWW-Authenticate": "Bearer"})
+    if user is None and not inline:
+        policy = await download_policy.get()  # the admin's Settings -> Downloads before login
+        no_free = not free_ok or not policy["free_enabled"] or policy["free_count"] < 1
+        # Also when storage refused a request today: no free downloads until 00:00 UTC (Backblaze's allowance resets).
+        if no_free or (policy["login_on_storage_error"] and storage_limit_reached()):
+            raise ApiError(401, "Sign in to download", headers={"WWW-Authenticate": "Bearer"})
     # Which paper and which stored file: remembered for a short while, so a repeat request does no database work.
     now = time.monotonic()
     found = _file_lookup.get(slug)

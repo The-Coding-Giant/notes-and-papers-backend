@@ -23,9 +23,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import UTC, datetime
 from collections import OrderedDict
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import pymupdf
 from fastapi import Response
@@ -44,10 +44,10 @@ from app.services.storage import (
     LocalStorage,
     aget,
     ahead,
-    bucket_head,
-    bucket_signed_url,
     aput,
     asigned_url,
+    bucket_head,
+    bucket_signed_url,
     get_extra_storage,
     get_storage,
     sha256_hex,

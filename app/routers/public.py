@@ -37,13 +37,12 @@ from app.db.models import (
 )
 from app.db.session import get_session, get_session_factory
 from app.schemas import public as S
-from app.services import notify
+from app.services import download_policy, notify
 from app.services.chat import (
     append_user_message,
     find_user_conversation,
     load_conversation_messages,
 )
-from app.services import download_policy
 from app.services.filesend import file_response, on_file_changed, storage_limit_reached
 from app.services.queries import SUMMARY_COLUMNS, published_papers, to_summary, visible_papers
 from app.services.search import SearchFilters, get_search_backend

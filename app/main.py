@@ -7,8 +7,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-
-from app.core.traffic import TrafficMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
@@ -16,6 +14,7 @@ from app.core import errors
 from app.core.cache import PublicCacheMiddleware
 from app.core.config import get_settings
 from app.core.logging import RequestContextMiddleware, setup_logging
+from app.core.traffic import TrafficMiddleware
 from app.db import session as db
 from app.routers import admin, auth, dev, internal, me, ops, public
 

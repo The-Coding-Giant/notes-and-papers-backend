@@ -61,6 +61,9 @@ class PublicCacheMiddleware:
         async def capture(message: Message) -> None:
             nonlocal start, size
             if message["type"] == "http.response.start":
+                if message["status"] == 200 and not any(k.lower() == b"cache-control" for k, _ in message["headers"]):
+                    # Lets Cloudflare (with a cache rule on this host) or any other cache keep the answer for the same time.
+                    message = {**message, "headers": [*message["headers"], (b"cache-control", f"public, max-age={TTL}".encode())]}
                 start = message
             elif message["type"] == "http.response.body":
                 chunks.append(message.get("body", b""))

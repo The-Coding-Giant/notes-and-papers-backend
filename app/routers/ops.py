@@ -608,3 +608,11 @@ async def dispatch_github_sync(
 
     return {"status": "dispatched", "workflow": "daily-sync.yml", "job_id": str(job.id)}
 
+
+
+@admin.get("/traffic")
+async def api_traffic():
+    """What this API sent out today (UTC): by endpoint and by caller. Memory only; starts again after a restart."""
+    from app.core import traffic
+
+    return traffic.snapshot()

@@ -7,6 +7,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+
+from app.core.traffic import TrafficMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
@@ -63,7 +65,8 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(RequestContextMiddleware)
-    app.add_middleware(PublicCacheMiddleware, api_prefix=API_PREFIX)  # outermost: a cache hit skips everything else
+    app.add_middleware(PublicCacheMiddleware, api_prefix=API_PREFIX)  # a cache hit skips everything else
+    app.add_middleware(TrafficMiddleware)  # outermost: counts every byte that leaves the API
 
     # Health checks for uptime monitors. HEAD is answered too, because UptimeRobot's free plan sends HEAD by default.
     @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)

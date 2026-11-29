@@ -404,6 +404,12 @@ async def download_paper(
     free_pass = request.headers.get("x-free-download") or ""
     secret = get_settings().revalidate_secret
     free_ok = bool(secret) and secrets.compare_digest(free_pass, secret)
+    if user is not None and not inline:
+        wait = download_policy.hourly_wait(user.id, (await download_policy.get())["per_hour"])
+        if wait:
+            minutes = max(1, -(-wait // 60))
+            raise ApiError(429, f"You have reached the limit of {(await download_policy.get())['per_hour']} downloads per hour. "
+                                f"Please try again in {minutes} minute{'s' if minutes != 1 else ''}.", headers={"Retry-After": str(wait)})
     if user is None and not inline:
         policy = await download_policy.get()  # the admin's Settings -> Downloads before login
         no_free = not free_ok or not policy["free_enabled"] or policy["free_count"] < 1

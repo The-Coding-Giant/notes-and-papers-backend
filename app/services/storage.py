@@ -126,6 +126,7 @@ class B2Storage:
                 signature_version="s3v4",
                 s3={"addressing_style": "path"},
                 retries={"max_attempts": 3, "mode": "standard"},
+                connect_timeout=6, read_timeout=25,  # a stuck bucket must not hold a page (or a download) for a minute
                 # Recent boto3 adds checksum headers B2 does not accept on every call; only send them when required.
                 request_checksum_calculation="when_required",
                 response_checksum_validation="when_required",

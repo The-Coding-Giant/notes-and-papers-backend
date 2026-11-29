@@ -918,36 +918,39 @@ async def overview(days: int = Query(default=30, ge=1, le=90), session: AsyncSes
     now = _now()
     day_ago, week_ago = now - timedelta(days=1), now - timedelta(days=7)
 
-    async def count(*where, col=Paper.id):
-        return (await session.execute(select(func.count(col)).where(*where))).scalar_one()
+    def count(*where, col=Paper.id):
+        return select(func.count(col)).where(*where).scalar_subquery()
 
     last_run = (
         await session.execute(select(CrawlRun, Source.name).join(Source, CrawlRun.source_id == Source.id).order_by(CrawlRun.created_at.desc()).limit(1))
     ).first()
-    kpis = {
-        "papers_total": await count(),
-        "papers_published": await count(Paper.status == PaperStatus.published),
-        "review_queue": await count(Paper.status == PaperStatus.pending_review),
-        "papers_new_today": await count(Paper.created_at >= day_ago),
-        "papers_new_week": await count(Paper.created_at >= week_ago),
-        "missing_from_source": await count(Paper.missing_from_source.is_(True)),
-        "failed_runs_24h": await count(CrawlRun.status == RunStatus.failed, CrawlRun.created_at >= day_ago, col=CrawlRun.id),
+    # All the counts in ONE statement (one round trip to the database instead of about twenty: the database is far away).
+    specs = {
+        "papers_total": count(),
+        "papers_published": count(Paper.status == PaperStatus.published),
+        "review_queue": count(Paper.status == PaperStatus.pending_review),
+        "papers_new_today": count(Paper.created_at >= day_ago),
+        "papers_new_week": count(Paper.created_at >= week_ago),
+        "missing_from_source": count(Paper.missing_from_source.is_(True)),
+        "failed_runs_24h": count(CrawlRun.status == RunStatus.failed, CrawlRun.created_at >= day_ago, col=CrawlRun.id),
         # The all-time total comes from the papers' own counters: the event detail is deleted after a few days.
-        "downloads_total": int((await session.execute(select(func.coalesce(func.sum(Paper.download_count), 0)))).scalar_one()),
-        "downloads_7d": await count(Event.type == "download_success", Event.created_at >= week_ago, col=Event.id),
-        "downloads_today": await count(Event.type == "download_success", Event.created_at >= day_ago, col=Event.id),
-        "searches_total": await count(col=SearchLog.id),
-        "searches_7d": await count(SearchLog.created_at >= week_ago, col=SearchLog.id),
-        "searches_today": await count(SearchLog.created_at >= day_ago, col=SearchLog.id),
-        "open_reports": await count(Report.status == "open", col=Report.id),
-        "notes_pending": await count(Note.status == PaperStatus.pending_review, col=Note.id),
-        "users_total": await count(col=Profile.id),
-        "chats_unread": await count(ChatConversation.unread_by_admin > 0, col=ChatConversation.id),
+        "downloads_total": select(func.coalesce(func.sum(Paper.download_count), 0)).scalar_subquery(),
+        "downloads_7d": count(Event.type == "download_success", Event.created_at >= week_ago, col=Event.id),
+        "downloads_today": count(Event.type == "download_success", Event.created_at >= day_ago, col=Event.id),
+        "searches_total": count(col=SearchLog.id),
+        "searches_7d": count(SearchLog.created_at >= week_ago, col=SearchLog.id),
+        "searches_today": count(SearchLog.created_at >= day_ago, col=SearchLog.id),
+        "open_reports": count(Report.status == "open", col=Report.id),
+        "notes_pending": count(Note.status == PaperStatus.pending_review, col=Note.id),
+        "users_total": count(col=Profile.id),
+        "chats_unread": count(ChatConversation.unread_by_admin > 0, col=ChatConversation.id),
         # One-to-one conversations have no ticket status; retain the KPI key for existing clients.
-        "chats_open": await count(col=ChatConversation.id),
-        "indexed_pages": await count(SeoPage.indexed.is_(True), col=SeoPage.url),
-        "tracked_pages": await count(col=SeoPage.url),
+        "chats_open": count(col=ChatConversation.id),
+        "indexed_pages": count(SeoPage.indexed.is_(True), col=SeoPage.url),
+        "tracked_pages": count(col=SeoPage.url),
     }
+    row = (await session.execute(select(*[v.label(k) for k, v in specs.items()]))).one()
+    kpis = {k: int(row._mapping[k]) for k in specs}
     return {
         "kpis": kpis,
         "top_downloads": await ranked_downloads(session, days, limit=10),

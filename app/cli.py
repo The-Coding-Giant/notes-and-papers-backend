@@ -464,6 +464,16 @@ async def cmd_daily_outreach(args) -> int:
     return 0
 
 
+async def cmd_chat_replies(args) -> int:
+    """Answer new support-chat messages with the language model (at most 10 a day). Dry run unless --apply."""
+    from app.outreach import chat_replies
+
+    async with db.get_session_factory()() as s:
+        n = await chat_replies.run(s, apply=args.apply)
+    print(f"chats {'answered' if args.apply else 'written (nothing sent)'}: {n}")
+    return 0
+
+
 async def cmd_seed(_) -> int:
     async with db.get_session_factory()() as s:
         print(await seed(s))
@@ -538,6 +548,8 @@ def main(argv: list[str] | None = None) -> int:
     do = sub.add_parser("daily-outreach", help="write (and with --apply send) the daily Telegram channel posts")
     do.add_argument("--posts", type=int, default=2, help="how many posts (default 2)")
     do.add_argument("--apply", action="store_true", help="really send them (without it only prints them)")
+    cr = sub.add_parser("chat-replies", help="answer new support-chat messages with the language model (max 10 a day)")
+    cr.add_argument("--apply", action="store_true", help="really post the replies (without it only prints them)")
     sub.add_parser("clean-local", help="delete PDFs kept on this machine (previews); files live in Backblaze")
     lm = sub.add_parser("learn-mark", help="save a watermark picture so it is removed wherever it appears in a page")
     lm.add_argument("--pdf", required=True)
@@ -552,7 +564,7 @@ def main(argv: list[str] | None = None) -> int:
     handler = {
         "repair-metadata": cmd_repair_metadata,
         "run": cmd_run, "seo-sync": cmd_seo_sync, "digest": cmd_digest, "weekly-report": cmd_weekly,
-        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "promote-covers": cmd_promote_covers, "rollup-events": cmd_rollup_events, "purge-old-data": cmd_purge_old_data, "daily-outreach": cmd_daily_outreach, "new-bucket-sync": cmd_new_bucket_sync, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
+        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "promote-covers": cmd_promote_covers, "rollup-events": cmd_rollup_events, "purge-old-data": cmd_purge_old_data, "daily-outreach": cmd_daily_outreach, "chat-replies": cmd_chat_replies, "new-bucket-sync": cmd_new_bucket_sync, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
     }[args.cmd]
 
     async def _main() -> int:

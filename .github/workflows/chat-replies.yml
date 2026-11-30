@@ -1,0 +1,49 @@
+name: Chat replies
+
+# Every 3 hours: the language model answers new support-chat messages from the site's own facts (at most 10 a day in total).
+# Messages it cannot answer are handed to a person. Each run takes about 1-2 minutes of the free GitHub minutes.
+on:
+  schedule:
+    - cron: "20 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true = only write the replies into the log, send nothing"
+        default: "false"
+
+concurrency:
+  group: chat-replies
+  cancel-in-progress: false
+
+jobs:
+  replies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      ENVIRONMENT: production
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      JWT_SECRET: ${{ secrets.JWT_SECRET }}
+      NEXT_PUBLIC_SITE_URL: ${{ secrets.NEXT_PUBLIC_SITE_URL }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Check that the repository secrets are set
+        run: |
+          missing=""
+          for n in DATABASE_URL JWT_SECRET NEXT_PUBLIC_SITE_URL GEMINI_API_KEY; do
+            if [ -z "${!n}" ]; then missing="$missing $n"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Repository secrets are not set::Add these under Settings > Secrets and variables > Actions:$missing"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: constraints.txt }
+      - run: pip install -c constraints.txt .
+      - name: Answer new chat messages
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            python -m app.cli chat-replies
+          else
+            python -m app.cli chat-replies --apply
+          fi

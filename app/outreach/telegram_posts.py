@@ -26,10 +26,12 @@ STATE_KEY = "outreach_state"
 COOLDOWN_DAYS = 30
 
 SYSTEM = (
-    "You write for 'Notes & Papers', a free website of previous year question papers for Indian university and board students. "
-    "Write warm, clear, practical English in simple words, in correct English spelling. Do not write Hindi or romanised Hindi. "
-    "Use ONLY the facts you are given. Never invent numbers, dates, features or links, and never write a web address. "
-    "No hashtags, no emojis, no markdown, no HTML."
+    "You are an expert academic advisor writing for 'Notes & Papers' (notesandpapers.in), India's leading platform "
+    "for 100% free previous year university and board question papers. "
+    "Write in an inspiring, energetic, student-centric tone. Speak directly to Indian students preparing for semester/board exams. "
+    "Do NOT use robotic openings like 'Hello students' or 'If you are preparing...'. "
+    "IMPORTANT: Never confuse the total paper count with calendar years (e.g. 1993 papers is a count of documents, not the year 1993). "
+    "Never invent exam dates, links, or features not in the facts. Plain text only in the JSON fields."
 )
 
 
@@ -56,47 +58,95 @@ def _pick(targets: list[Target], state: dict) -> Target | None:
 
 
 def _facts(t: Target) -> str:
-    lines = [f"Page: {t.title}", f"Type: {'a university course' if t.kind == 'course' else 'an exam or board'}", f"Papers available: {t.papers}"]
+    lines = [
+        f"Target Title: {t.title}",
+        f"Category: {'University Degree Course' if t.kind == 'course' else 'Board / Competitive Exam'}",
+        f"Total Available PDF Papers: {t.papers} (Note: This is the quantity of PDF files, NOT a calendar year)",
+    ]
     if t.year_min and t.year_max:
-        lines.append(f"Years covered: {t.year_min} to {t.year_max}")
+        if t.year_min == t.year_max:
+            lines.append(f"Exam Session: {t.year_min}")
+        else:
+            lines.append(f"Exam Years Covered: {t.year_min} to {t.year_max}")
     if t.parts:
-        lines.append("Papers by part: " + "; ".join(f"{label}: {n}" for label, n in t.parts[:12]))
+        lines.append("Included Sections / Semesters: " + "; ".join(f"{label} ({n} papers)" for label, n in t.parts[:10]))
     return "\n".join(lines)
 
 
 async def _write(t: Target) -> tuple[str, list[str]]:
     prompt = (
-        f"Facts:\n{_facts(t)}\n\n"
-        "Write the text of a Telegram post that invites students to open this page. Return JSON with two keys: "
-        '"intro" (90 to 130 words, two short paragraphs separated by a blank line: who this is for and why previous year papers help) and '
-        '"tips" (an array of exactly 3 short study tips, each under 18 words, specific to this course or exam).'
+        f"Verified Database Facts:\n{_facts(t)}\n\n"
+        "Write content for a Telegram channel post that motivates and guides students preparing for this course or exam. "
+        "Return JSON with two keys:\n"
+        '1. "hook": 50 to 80 words (two brief, punchy paragraphs). Highlight why previous year question papers (PYQs) are the #1 proven '
+        'strategy to crack this specific exam (spotting recurring unit questions, understanding mark weightage, and scoring 80%+ without stress). '
+        'Make it motivating and tailored to students studying this subject.\n'
+        '2. "tips": exactly 3 practical, high-value study hacks or exam tips tailored to this course or exam (each tip between 12 and 22 words, '
+        'e.g. focusing on high-weightage chapters, time management per section, answer presentation, or revision cycles).'
     )
     try:
         data = await llm.generate_json(SYSTEM, prompt, max_tokens=700)
-        intro, tips = str(data.get("intro", "")).strip(), [str(x).strip() for x in data.get("tips", []) if str(x).strip()][:3]
-        if len(intro) >= 60 and tips:
-            return intro, tips
+        hook, tips = str(data.get("hook", "")).strip(), [str(x).strip() for x in data.get("tips", []) if str(x).strip()][:3]
+        if len(hook) >= 40 and tips:
+            return hook, tips
     except llm.LlmUnavailable as e:
         log.warning("the model did not answer (%s): using the plain wording", e)
     what = "this course" if t.kind == "course" else "this exam"
+    years_text = f" from {t.year_min} to {t.year_max}" if t.year_min and t.year_max and t.year_min != t.year_max else ""
     return (
-        f"Preparing for {t.title}? Solving previous year question papers is the quickest way to learn what is asked, how marks are "
-        f"divided and how much time each question needs.\n\nWe have collected {t.papers} papers for {what}, ready to download.",
-        ["Solve one paper in the exact time given.", "Mark the questions that repeat across years.", "Revise the weak topics the same day."],
+        f"Practicing previous year question papers is the single most effective way to prepare for {t.title}. "
+        f"It reveals exactly how marks are allocated, which units carry maximum weightage, and where examiners repeat core concepts.\n\n"
+        f"We have catalogued {t.papers} original papers{years_text} for {what}, completely free and ready to download in high quality.",
+        [
+            "Solve papers under timed exam conditions to master writing speed and answer presentation.",
+            "Analyze the past 5 years first to identify frequently repeated questions and compulsory topics.",
+            "Review your weak scoring areas and revise high-weightage formulas or theory immediately.",
+        ],
     )
 
 
-def compose(t: Target, intro: str, tips: list[str]) -> str:
+def compose(t: Target, hook: str, tips: list[str]) -> str:
     e = html.escape
-    out = [f"\U0001F4DA <b>{e(t.title)} \u2014 previous year papers</b>", "", e(intro), ""]
+    title = e(t.title)
+    url = e(t.url, quote=True)
+
+    out = [
+        f"🎯 <b>{title.upper()} — PREVIOUS YEAR PAPERS ARCHIVE</b>",
+        "<i>Free Download • Clean PDFs with Watermarks & Cover Pages</i>",
+        "",
+        e(hook),
+        "",
+        "📊 <b>Collection Highlights:</b>",
+    ]
+    if t.year_min and t.year_max and t.year_min != t.year_max:
+        out.append(f"• <b>Exam Sessions:</b> {t.year_min} – {t.year_max}")
+    elif t.year_min:
+        out.append(f"• <b>Exam Session:</b> {t.year_min}")
+    out.append(f"• <b>Total Available:</b> {t.papers} Original Papers (100% Free)")
+
     if t.parts:
-        out.append("\U0001F4CC <b>What you will find</b>")
-        out += [f"\u2022 {e(label)} \u2014 {n} paper{'s' if n != 1 else ''}" for label, n in t.parts[:10]]
         out.append("")
-    span = f" from {t.year_min} to {t.year_max}" if t.year_min and t.year_max and t.year_min != t.year_max else ""
-    out.append(f"\U0001F5D3 {t.papers} papers{span}, free to download")
-    out += ["", "\U0001F4A1 <b>Study tips</b>"] + [f"\u2022 {e(x)}" for x in tips] + [""]
-    out.append(f'\U0001F449 <a href="{e(t.url, quote=True)}">Download {e(t.title)} papers</a>')
+        label_kind = "Included Semesters & Years" if t.kind == "course" else "Included Classes & Sections"
+        out.append(f"📁 <b>{label_kind}:</b>")
+        for label, n in t.parts[:8]:
+            out.append(f"  ▫️ {e(label)}: {n} paper{'s' if n != 1 else ''}")
+        if len(t.parts) > 8:
+            remaining = sum(n for _, n in t.parts[8:])
+            out.append(f"  ▫️ <i>+ {len(t.parts) - 8} more sections ({remaining} papers)</i>")
+
+    if tips:
+        out.append("")
+        out.append("💡 <b>High-Scoring Exam Strategy:</b>")
+        for tip in tips:
+            out.append(f"  ✅ {e(tip)}")
+
+    out.append("")
+    out.append(f'📥 <b><a href="{url}">👉 Tap Here to Download All {title} Papers (PDF)</a></b>')
+    out.append("")
+    out.append("─────────────────────")
+    out.append("📢 <i>Share this with your classmates & study groups!</i>")
+    out.append("📲 <b>Join @notes_and_papers for daily papers & exam updates.</b>")
+
     return "\n".join(out)
 
 

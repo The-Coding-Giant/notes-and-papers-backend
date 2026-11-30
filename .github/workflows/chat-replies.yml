@@ -1,6 +1,6 @@
 name: Chat replies
 
-# Every 3 hours: the language model answers new support-chat messages from the site's own facts (at most 10 a day in total).
+# Every 3 hours: the language model answers new support-chat messages from the site's own facts (at most 100 a day in total).
 # Messages it cannot answer are handed to a person. Each run takes about 1-2 minutes of the free GitHub minutes.
 on:
   schedule:

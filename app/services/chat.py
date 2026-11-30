@@ -1,4 +1,4 @@
-﻿"""Account-owned one-to-one support chat. Browser identity never selects a conversation."""
+"""Account-owned one-to-one support chat. Browser identity never selects a conversation."""
 
 from __future__ import annotations
 
@@ -80,4 +80,10 @@ async def append_user_message(
     await session.flush()
     messages = await load_conversation_messages(session, conv.id)
     await session.commit()
+
+    if not is_first:
+        from app.outreach.chat_replies import schedule_instant_reply
+
+        schedule_instant_reply(conv.id)
+
     return conv, messages

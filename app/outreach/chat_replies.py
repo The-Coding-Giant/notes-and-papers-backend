@@ -12,12 +12,14 @@ in it that is not the site's own is removed by code.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import uuid
 from datetime import UTC, datetime
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +28,8 @@ from app.db.models import ChatConversation, ChatMessage, Setting
 from app.services import download_policy, llm
 
 log = logging.getLogger(__name__)
-REPLIES_PER_DAY = 10
+REPLIES_PER_DAY = 100
+MAX_REPLIES_PER_USER = 5
 STATE_KEY = "chat_reply_state"
 SIGNATURE = "\n\n\u2014 Notes & Papers assistant (automated reply)"
 HOLDING = (
@@ -120,10 +123,119 @@ async def _post(session: AsyncSession, conv: ChatConversation, text: str, *, ans
     await session.commit()
 
 
-async def run(session: AsyncSession, *, apply: bool = False, log_fn=print) -> int:
+async def count_ai_replies(session: AsyncSession, conversation_id: uuid.UUID) -> int:
+    """Count how many automated AI replies this conversation has already received."""
+    return (await session.execute(
+        select(func.count()).select_from(ChatMessage).where(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.sender == "admin",
+            (ChatMessage.text.like("%automated reply%") | (ChatMessage.text == HOLDING)),
+        )
+    )).scalar_one()
+
+
+async def count_guest_messages(session: AsyncSession, conversation_id: uuid.UUID) -> int:
+    """Count how many messages the guest has sent in this conversation."""
+    return (await session.execute(
+        select(func.count()).select_from(ChatMessage).where(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.sender == "guest",
+        )
+    )).scalar_one()
+
+
+async def reply_conversation(
+    session: AsyncSession,
+    conv: ChatConversation,
+    *,
+    facts: str | None = None,
+    apply: bool = True,
+    log_fn=log.info,
+) -> bool:
+    """Answer a single conversation if eligible:
+    - Must have an unanswered message from guest
+    - Must be at least the 2nd guest message (first message only gets static FIRST_REPLY)
+    - Must not have reached the 5 AI replies limit for this user
+    - Must not exceed global REPLIES_PER_DAY limit
+    """
     s = get_settings()
+
+    if conv.last_message_sender != "guest" or (conv.unread_by_admin or 0) <= 0:
+        return False
+
+    guest_msgs = await count_guest_messages(session, conv.id)
+    if guest_msgs < 2:
+        log_fn(f"chat {str(conv.id)[:8]}: student only sent 1 message; first reply was already given; waiting for 2nd message")
+        return False
+
+    ai_replies = await count_ai_replies(session, conv.id)
+    if ai_replies >= MAX_REPLIES_PER_USER:
+        log_fn(f"chat {str(conv.id)[:8]}: reached limit of {MAX_REPLIES_PER_USER} AI replies; stopped replying")
+        return False
+
     state = await _state(session)
-    room = REPLIES_PER_DAY - state["sent"]
+    if state.get("sent", 0) >= REPLIES_PER_DAY:
+        log_fn(f"the daily limit of {REPLIES_PER_DAY} replies is used up")
+        return False
+
+    facts = facts or await knowledge()
+    history = await _history(session, conv)
+    prompt = f"Facts:\n{facts}\n\nChat so far (oldest first):\n{history}\n\nWrite the next reply to the student."
+
+    try:
+        data = await llm.generate_json(SYSTEM, prompt, max_tokens=500, temperature=0.3)
+    except llm.LlmUnavailable as e:
+        log_fn(f"chat {str(conv.id)[:8]}: the model did not answer ({e}); left for a person")
+        return False
+
+    reply = clean(str(data.get("reply", "")), s.site_url)
+    human = bool(data.get("needs_human")) or len(reply) < 5
+    text = HOLDING if human else reply + SIGNATURE
+    log_fn(f"--- chat {str(conv.id)[:8]} ({'passed to human' if human else 'answered by AI'})\nStudent: {history.splitlines()[-1][:200]}\nReply: {text}\n")
+
+    if apply:
+        await _post(session, conv, text, answered=not human)
+        state["sent"] = state.get("sent", 0) + 1
+        await _save(session, state)
+    return True
+
+
+_processing: set[uuid.UUID] = set()
+
+
+async def reply_instant_background(conversation_id: uuid.UUID) -> None:
+    """Invoked as an async background task right after a non-first guest message arrives."""
+    if conversation_id in _processing:
+        return
+    _processing.add(conversation_id)
+    try:
+        from app.db.session import get_session_factory
+
+        # 1.5s delay: allows the sender's transaction to commit and captures any rapid follow-up messages
+        await asyncio.sleep(1.5)
+        async with get_session_factory()() as session:
+            conv = await session.get(ChatConversation, conversation_id)
+            if not conv:
+                return
+            await reply_conversation(session, conv, apply=True, log_fn=log.info)
+    except Exception as e:
+        log.warning("Instant AI reply background task failed for %s: %s", conversation_id, e)
+    finally:
+        _processing.discard(conversation_id)
+
+
+def schedule_instant_reply(conversation_id: uuid.UUID) -> None:
+    """Schedule the instant AI reply on the running asyncio event loop."""
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(reply_instant_background(conversation_id))
+    except RuntimeError:
+        pass
+
+
+async def run(session: AsyncSession, *, apply: bool = False, log_fn=print) -> int:
+    state = await _state(session)
+    room = REPLIES_PER_DAY - state.get("sent", 0)
     if room <= 0:
         log_fn(f"the daily limit of {REPLIES_PER_DAY} replies is used up")
         return 0
@@ -137,20 +249,6 @@ async def run(session: AsyncSession, *, apply: bool = False, log_fn=print) -> in
     facts = await knowledge()
     done = 0
     for conv in waiting:
-        history = await _history(session, conv)
-        prompt = f"Facts:\n{facts}\n\nChat so far (oldest first):\n{history}\n\nWrite the next reply to the student."
-        try:
-            data = await llm.generate_json(SYSTEM, prompt, max_tokens=500, temperature=0.3)
-        except llm.LlmUnavailable as e:
-            log_fn(f"chat {str(conv.id)[:8]}: the model did not answer ({e}); left for a person")
-            continue
-        reply = clean(str(data.get("reply", "")), s.site_url)
-        human = bool(data.get("needs_human")) or len(reply) < 5
-        text = HOLDING if human else reply + SIGNATURE
-        log_fn(f"--- chat {str(conv.id)[:8]} ({'passed to a person' if human else 'answered'})\nStudent: {history.splitlines()[-1][:200]}\nReply: {text}\n")
-        if apply:
-            await _post(session, conv, text, answered=not human)
-            state["sent"] += 1
-            await _save(session, state)
-        done += 1
+        if await reply_conversation(session, conv, facts=facts, apply=apply, log_fn=log_fn):
+            done += 1
     return done

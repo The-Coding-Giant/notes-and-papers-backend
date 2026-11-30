@@ -58,8 +58,18 @@ async def course_targets(session: AsyncSession) -> list[Target]:
 async def exam_targets(session: AsyncSession) -> list[Target]:
     base = get_settings().site_url
     rows = (await session.execute(
-        select(Exam.name, Exam.slug, func.count(Paper.id), func.min(Paper.year), func.max(Paper.year),
+        select(Exam.id, Exam.name, Exam.slug, func.count(Paper.id), func.min(Paper.year), func.max(Paper.year),
                func.coalesce(func.sum(Paper.download_count), 0))
-        .join(Paper, Paper.exam_id == Exam.id).where(visible_papers()).group_by(Exam.name, Exam.slug)
+        .join(Paper, Paper.exam_id == Exam.id).where(visible_papers()).group_by(Exam.id, Exam.name, Exam.slug)
     )).all()
-    return [Target("exam", name, "", f"{base}/exams/{slug}", n, ymin, ymax, int(dl)) for name, slug, n, ymin, ymax, dl in rows if n >= 8]
+    parts: dict = {}
+    for eid, section, n in (await session.execute(
+        select(Paper.exam_id, Paper.section, func.count(Paper.id))
+        .where(visible_papers(), Paper.exam_id.isnot(None), Paper.section.isnot(None), Paper.section != "")
+        .group_by(Paper.exam_id, Paper.section).order_by(Paper.exam_id, func.count(Paper.id).desc())
+    )).all():
+        parts.setdefault(eid, []).append((section, n))
+    return [
+        Target("exam", name, "", f"{base}/exams/{slug}", n, ymin, ymax, int(dl), parts.get(eid, []))
+        for eid, name, slug, n, ymin, ymax, dl in rows if n >= 8
+    ]

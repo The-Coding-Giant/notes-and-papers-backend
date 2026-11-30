@@ -78,6 +78,12 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     telegram_backup_channel_id: str = ""
+    # The PUBLIC channel where the daily posts go (an @username or a numeric id). Never the backup channel: it holds the PDFs.
+    telegram_promo_channel: str = ""
+
+    # The language model that writes the daily posts, e-mails and chat replies (Google Gemini, free tier). Empty = off.
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-flash-lite-latest"
     resend_api_key: str = ""
     alert_email_to: str = ""
 

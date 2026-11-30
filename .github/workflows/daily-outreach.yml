@@ -1,0 +1,54 @@
+name: Daily outreach
+
+# Every day at 10:00 IST: the language model writes two posts for the public Telegram channel from real data (see app/outreach).
+# Nothing is sent unless TELEGRAM_PROMO_CHANNEL and GEMINI_API_KEY are set. Costs about 2 minutes of the free GitHub minutes.
+on:
+  schedule:
+    - cron: "30 4 * * *"   # 04:30 UTC = 10:00 IST (scheduled runs can start 5-30 minutes late)
+  workflow_dispatch:
+    inputs:
+      posts:
+        description: "How many Telegram posts to send (default 2)"
+        default: "2"
+      dry_run:
+        description: "true = only write the posts into the log, send nothing"
+        default: "false"
+
+concurrency:
+  group: daily-outreach
+  cancel-in-progress: false
+
+jobs:
+  outreach:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ENVIRONMENT: production
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      JWT_SECRET: ${{ secrets.JWT_SECRET }}
+      NEXT_PUBLIC_SITE_URL: ${{ secrets.NEXT_PUBLIC_SITE_URL }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_PROMO_CHANNEL: ${{ secrets.TELEGRAM_PROMO_CHANNEL }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Check that the repository secrets are set
+        run: |
+          missing=""
+          for n in DATABASE_URL JWT_SECRET NEXT_PUBLIC_SITE_URL TELEGRAM_BOT_TOKEN TELEGRAM_PROMO_CHANNEL GEMINI_API_KEY; do
+            if [ -z "${!n}" ]; then missing="$missing $n"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Repository secrets are not set::Add these under Settings > Secrets and variables > Actions:$missing"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: constraints.txt }
+      - run: pip install -c constraints.txt .
+      - name: Telegram channel posts
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            python -m app.cli daily-outreach --posts "${{ github.event.inputs.posts || '2' }}"
+          else
+            python -m app.cli daily-outreach --posts "${{ github.event.inputs.posts || '2' }}" --apply
+          fi

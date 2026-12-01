@@ -36,8 +36,8 @@ BATCH = 1000
 THIN_DESCRIPTION_CHARS = 80
 # Pages for these kinds are not dated papers; a missing year is not a defect for them.
 YEARLESS_KINDS = {"syllabus", "notes", "mock_test"}
-# A subject page that lists a single paper only repeats that paper's page, so the site marks it noindex and leaves it out of the sitemap.
-MIN_PAPERS_FOR_SUBJECT_PAGE = 2
+# Every subject page with at least one published paper is indexable and included in the sitemap.
+MIN_PAPERS_FOR_SUBJECT_PAGE = 1
 STORAGE_FREE_TIER_BYTES = 10 * 1024**3  # Backblaze B2 free tier: 10 GB
 SEARCH_CONSOLE_STATE = "seo_search_console_sync"
 PAGE_AUDIT_STATE = "seo_page_audit"

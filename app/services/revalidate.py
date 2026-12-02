@@ -86,6 +86,9 @@ async def indexnow(paths: Iterable[str]) -> bool:
 async def publish_impact(impact: Impact) -> dict[str, bool]:
     if impact.empty:
         return {"revalidate": False, "indexnow": False}
+    from app.services.search import clear_search_cache
+
+    clear_search_cache()
     ok = await revalidate(impact.tags, impact.paths | impact.urls)
     pinged = await indexnow(impact.urls)
     return {"revalidate": ok, "indexnow": pinged}

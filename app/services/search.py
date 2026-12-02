@@ -7,16 +7,20 @@ Query handling is deliberately forgiving: "BCA 1st year question papers Rajastha
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
+import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import and_, func, literal_column, or_, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Course, Exam, Paper, Subject, Term, TermKind, University
+from app.db.models import Course, Exam, Paper, PaperStatus, Subject, Term, TermKind, University
 from app.schemas.public import FacetBucket, Facets, PaperSummary
-from app.services.queries import published_papers, to_summary
+from app.services.queries import SUMMARY_COLUMNS, published_papers, thumbnail_url, visible_papers
 
 STOP_WORDS = {
     "question", "questions", "paper", "papers", "previous", "year", "years", "pyq", "pdf", "download", "free",
@@ -25,6 +29,10 @@ STOP_WORDS = {
 }
 _ORD = {"1st": 1, "first": 1, "2nd": 2, "second": 2, "3rd": 3, "third": 3, "4th": 4, "fourth": 4}
 _YEAR = re.compile(r"^(19|20)\d{2}$")
+
+SEARCH_CACHE_TTL = 120.0
+SEARCH_CACHE_MAX = 400
+SUGGEST_CACHE_TTL = 600.0
 
 
 @dataclass
@@ -84,32 +92,96 @@ class SearchBackend(Protocol):
     async def suggest(self, session: AsyncSession, q: str, limit: int = 6) -> list[str]: ...
 
 
-def _term_clause(token: str):
+def _term_clause(token: str, *, fuzzy: bool = False):
     tsq = func.to_tsquery("simple", f"{token}:*")
-    parts = [
-        Paper.search_vector.op("@@")(tsq),
-        Course.name.ilike(f"%{token}%"),
-        Subject.name.ilike(f"%{token}%"),
-        Exam.name.ilike(f"%{token}%"),
-        Paper.section.ilike(f"%{token}%"),
-        Course.aliases.any(token),
+    published = visible_papers()
+    # Combining FTS + joined ILIKEs with top-level OR defeats GIN indexes and forces a TOAST seq scan across papers.
+    # Unioning indexed Paper.id subqueries lets Postgres use papers_fts, subjects_name_trgm, and papers_section_trgm.
+    branches = [
+        select(Paper.id).where(published, Paper.search_vector.op("@@")(tsq)),
+        select(Paper.id)
+        .select_from(Paper)
+        .join(Course, Paper.course_id == Course.id)
+        .where(published, or_(Course.name.ilike(f"%{token}%"), Course.aliases.any(token))),
+        select(Paper.id)
+        .select_from(Paper)
+        .join(Subject, Paper.subject_id == Subject.id)
+        .where(published, Subject.name.ilike(f"%{token}%")),
+        select(Paper.id)
+        .select_from(Paper)
+        .join(Exam, Paper.exam_id == Exam.id)
+        .where(published, Exam.name.ilike(f"%{token}%")),
+        select(Paper.id).where(published, Paper.section.ilike(f"%{token}%")),
     ]
-    if len(token) >= 5:  # typo tolerance only for words long enough to avoid noise
-        parts.append(func.word_similarity(token, Paper.title) > 0.4)
-    return or_(*parts)
+    if fuzzy and len(token) >= 5:  # typo fallback only when fast indexed match returns zero hits
+        branches.append(select(Paper.id).where(published, func.word_similarity(token, Paper.title) > 0.4))
+    return Paper.id.in_(union(*branches))
 
 
 def _short(name: str) -> str:
     """"Rajasthan Technical University (RTU)" -> "RTU", "Rajasthan University" -> "RU"."""
-    return "".join(w[0] for w in name.split() if w[0].isupper()) or name
+    return "".join(w[0] for w in name.split() if w and w[0].isupper()) or name
+
+
+def _decode_json_list(val: Any) -> list[dict[str, Any]]:
+    if not val:
+        return []
+    if isinstance(val, str):
+        parsed = json.loads(val)
+        return parsed if isinstance(parsed, list) else []
+    return list(val) if isinstance(val, list) else []
+
+
+def _jsonb_agg_subq(subq, pairs: list[tuple[str, Any]]):
+    args: list[Any] = []
+    for key, col in pairs:
+        args.append(key)
+        args.append(col)
+    return (
+        select(func.coalesce(func.jsonb_agg(func.jsonb_build_object(*args)), literal_column("'[]'::jsonb")))
+        .select_from(subq)
+        .scalar_subquery()
+    )
+
+
+def _item_from_json(d: dict[str, Any]) -> PaperSummary:
+    row = dict(d)
+    key = row.pop("thumbnail_key", None)
+    row["thumbnail_url"] = thumbnail_url(key)
+    return PaperSummary.model_validate(row)
 
 
 class PostgresSearch:
-    def _conditions(self, f: SearchFilters) -> tuple[list, ParsedQuery]:
+    def __init__(self) -> None:
+        self._search_cache: OrderedDict[tuple, tuple[float, list[PaperSummary], int, Facets | None]] = OrderedDict()
+        # Cached lightweight suggestion catalog: (expires_at, [(text, text_lower, subj_lower, course_lower)], [(exam_name, exam_lower)])
+        self._suggest_data: tuple[float, list[tuple[str, str, str, str]], list[tuple[str, str]]] | None = None
+        self._suggest_lock = asyncio.Lock()
+
+    def clear_cache(self) -> None:
+        self._search_cache.clear()
+        self._suggest_data = None
+
+    def _cache_key(self, f: SearchFilters, page: int, size: int, with_facets: bool) -> tuple:
+        return (
+            " ".join(f.q.lower().split()),
+            f.course or "",
+            f.exam or "",
+            f.term or "",
+            f.subject or "",
+            f.year or 0,
+            f.kind or "",
+            f.sort,
+            page,
+            size,
+            with_facets,
+        )
+
+    def _conditions(self, f: SearchFilters, *, fuzzy: bool = False) -> tuple[list, ParsedQuery]:
         pq = parse_query(f.q)
         where: list = []
         for t in pq.terms:
-            where.append(_term_clause(t))
+            where.append(_term_clause(t, fuzzy=fuzzy))
         year = f.year or pq.year
         if year:
             where.append(Paper.year == year)
@@ -142,76 +214,308 @@ class PostgresSearch:
             where.append(Paper.kind == f.kind)
         return where, pq
 
-    async def search(self, session: AsyncSession, f: SearchFilters, page: int, size: int, *, with_facets: bool = True):
-        where, pq = self._conditions(f)
-        base: Select = published_papers().where(*where)
-
-        total = (await session.execute(select(func.count()).select_from(base.order_by(None).subquery()))).scalar_one()
+    async def _run_cte_search(
+        self,
+        session: AsyncSession,
+        f: SearchFilters,
+        page: int,
+        size: int,
+        *,
+        with_facets: bool,
+        fuzzy: bool,
+    ) -> tuple[list[PaperSummary], int, Facets | None]:
+        where, pq = self._conditions(f, fuzzy=fuzzy)
+        latest_expr = func.coalesce(Paper.branded_at, Paper.published_at, Paper.created_at)
+        matched = (
+            published_papers(
+                *SUMMARY_COLUMNS,
+                Paper.id.label("_paper_id"),
+                Paper.download_count.label("_download_count"),
+                latest_expr.label("_latest"),
+            )
+            .where(*where)
+            .cte("matched")
+        )
 
         clean = " ".join(pq.terms)
-        latest = func.coalesce(Paper.branded_at, Paper.published_at, Paper.created_at).desc().nulls_last()
+        latest_col = matched.c._latest.desc().nulls_last()
         if f.sort == "popular":
-            order = [Paper.download_count.desc(), latest, Paper.id.desc()]
+            order = [matched.c._download_count.desc(), latest_col, matched.c._paper_id.desc()]
         elif f.sort == "year":
-            order = [Paper.year.desc().nulls_last(), latest, Paper.title, Paper.id.desc()]
+            order = [matched.c.year.desc().nulls_last(), latest_col, matched.c.title, matched.c._paper_id.desc()]
         elif f.sort == "latest" or not clean:
-            order = [latest, Paper.id.desc()]
+            order = [latest_col, matched.c._paper_id.desc()]
         else:
-            order = [func.similarity(Paper.title, clean).desc(), Paper.year.desc().nulls_last(), latest, Paper.id.desc()]
-        rows = (await session.execute(base.order_by(*order).limit(size).offset((page - 1) * size))).all()
+            order = [
+                func.similarity(matched.c.title, clean).desc(),
+                matched.c.year.desc().nulls_last(),
+                latest_col,
+                matched.c._paper_id.desc(),
+            ]
 
-        facets = await self._facets(session, where) if with_facets else None
-        return [to_summary(r) for r in rows], total, facets
-
-    async def _facets(self, session: AsyncSession, where: list) -> Facets:
-        def grouped(*cols):
-            return published_papers(*cols, func.count().label("n")).where(*where).group_by(*cols)
-
-        courses = (await session.execute(grouped(University.slug, Course.slug, Course.name, University.name).where(Course.slug.is_not(None)).order_by(func.count().desc()))).all()
-        years = (await session.execute(grouped(Paper.year).where(Paper.year.is_not(None)).order_by(Paper.year.desc()))).all()
-        exams = (await session.execute(grouped(Exam.slug, Exam.name).where(Exam.slug.is_not(None)).order_by(func.count().desc()).limit(30))).all()
-        kinds = (await session.execute(grouped(Paper.kind).order_by(func.count().desc()))).all()
-        return Facets(
-            courses=[FacetBucket(value=f"{r[0]}/{r[1]}", label=f"{r[2]} ({_short(r[3])})", count=r[4]) for r in courses],
-            exams=[FacetBucket(value=r[0], label=r[1], count=r[2]) for r in exams],
-            years=[FacetBucket(value=str(r[0]), label=str(r[0]), count=r[1]) for r in years],
-            kinds=[FacetBucket(value=r[0], label=r[0].replace("_", " ").title(), count=r[1]) for r in kinds],
+        paged_fields = [
+            "slug",
+            "title",
+            "year",
+            "session",
+            "paper_code",
+            "kind",
+            "language",
+            "section",
+            "updated_at",
+            "university_slug",
+            "university_name",
+            "exam_name",
+            "exam_slug",
+            "course_name",
+            "course_slug",
+            "term_kind",
+            "term_number",
+            "term_slug",
+            "subject_name",
+            "subject_slug",
+            "thumbnail_key",
+        ]
+        paged = (
+            select(*(getattr(matched.c, name) for name in paged_fields))
+            .order_by(*order)
+            .limit(size)
+            .offset((page - 1) * size)
+            .subquery("paged")
         )
+
+        cols = [
+            select(func.count()).select_from(matched).scalar_subquery().label("total"),
+            _jsonb_agg_subq(
+                paged,
+                [(name, getattr(paged.c, name)) for name in paged_fields],
+            ).label("items"),
+        ]
+
+        if with_facets:
+            fc_subq = (
+                select(
+                    matched.c.university_slug.label("u_slug"),
+                    matched.c.course_slug.label("c_slug"),
+                    matched.c.course_name.label("c_name"),
+                    matched.c.university_name.label("u_name"),
+                    func.count().label("n"),
+                )
+                .where(matched.c.course_slug.is_not(None))
+                .group_by(
+                    matched.c.university_slug,
+                    matched.c.course_slug,
+                    matched.c.course_name,
+                    matched.c.university_name,
+                )
+                .order_by(func.count().desc())
+                .subquery("fc")
+            )
+            fy_subq = (
+                select(matched.c.year.label("year"), func.count().label("n"))
+                .where(matched.c.year.is_not(None))
+                .group_by(matched.c.year)
+                .order_by(matched.c.year.desc())
+                .subquery("fy")
+            )
+            fe_subq = (
+                select(
+                    matched.c.exam_slug.label("e_slug"),
+                    matched.c.exam_name.label("e_name"),
+                    func.count().label("n"),
+                )
+                .where(matched.c.exam_slug.is_not(None))
+                .group_by(matched.c.exam_slug, matched.c.exam_name)
+                .order_by(func.count().desc())
+                .limit(30)
+                .subquery("fe")
+            )
+            fk_subq = (
+                select(matched.c.kind.label("kind"), func.count().label("n"))
+                .group_by(matched.c.kind)
+                .order_by(func.count().desc())
+                .subquery("fk")
+            )
+            cols.extend(
+                [
+                    _jsonb_agg_subq(
+                        fc_subq,
+                        [
+                            ("u_slug", fc_subq.c.u_slug),
+                            ("c_slug", fc_subq.c.c_slug),
+                            ("c_name", fc_subq.c.c_name),
+                            ("u_name", fc_subq.c.u_name),
+                            ("n", fc_subq.c.n),
+                        ],
+                    ).label("facet_courses"),
+                    _jsonb_agg_subq(
+                        fy_subq,
+                        [("year", fy_subq.c.year), ("n", fy_subq.c.n)],
+                    ).label("facet_years"),
+                    _jsonb_agg_subq(
+                        fe_subq,
+                        [
+                            ("e_slug", fe_subq.c.e_slug),
+                            ("e_name", fe_subq.c.e_name),
+                            ("n", fe_subq.c.n),
+                        ],
+                    ).label("facet_exams"),
+                    _jsonb_agg_subq(
+                        fk_subq,
+                        [("kind", fk_subq.c.kind), ("n", fk_subq.c.n)],
+                    ).label("facet_kinds"),
+                ]
+            )
+
+        row = (await session.execute(select(*cols))).one()._mapping
+        total = int(row["total"] or 0)
+        items = [_item_from_json(d) for d in _decode_json_list(row["items"])]
+
+        facets: Facets | None = None
+        if with_facets:
+            facets = Facets(
+                courses=[
+                    FacetBucket(
+                        value=f"{r['u_slug']}/{r['c_slug']}",
+                        label=f"{r['c_name']} ({_short(r.get('u_name') or '')})",
+                        count=int(r["n"]),
+                    )
+                    for r in _decode_json_list(row["facet_courses"])
+                ],
+                exams=[
+                    FacetBucket(value=r["e_slug"], label=r["e_name"], count=int(r["n"]))
+                    for r in _decode_json_list(row["facet_exams"])
+                ],
+                years=[
+                    FacetBucket(value=str(r["year"]), label=str(r["year"]), count=int(r["n"]))
+                    for r in _decode_json_list(row["facet_years"])
+                ],
+                kinds=[
+                    FacetBucket(
+                        value=r["kind"],
+                        label=str(r["kind"]).replace("_", " ").title(),
+                        count=int(r["n"]),
+                    )
+                    for r in _decode_json_list(row["facet_kinds"])
+                ],
+            )
+        return items, total, facets
+
+    async def search(self, session: AsyncSession, f: SearchFilters, page: int, size: int, *, with_facets: bool = True):
+        key = self._cache_key(f, page, size, with_facets)
+        now = time.monotonic()
+        cached = self._search_cache.get(key)
+        if cached and now - cached[0] < SEARCH_CACHE_TTL:
+            self._search_cache.move_to_end(key)
+            _, c_items, c_total, c_facets = cached
+            return list(c_items), c_total, c_facets
+
+        items, total, facets = await self._run_cte_search(session, f, page, size, with_facets=with_facets, fuzzy=False)
+        if total == 0:
+            pq = parse_query(f.q)
+            if any(len(t) >= 5 for t in pq.terms):
+                items, total, facets = await self._run_cte_search(
+                    session, f, page, size, with_facets=with_facets, fuzzy=True
+                )
+
+        self._search_cache[key] = (time.monotonic(), items, total, facets)
+        while len(self._search_cache) > SEARCH_CACHE_MAX:
+            self._search_cache.popitem(last=False)
+        return list(items), total, facets
+
+    async def _get_suggest_catalog(
+        self, session: AsyncSession
+    ) -> tuple[list[tuple[str, str, str, str]], list[tuple[str, str]]]:
+        now = time.monotonic()
+        if self._suggest_data and now < self._suggest_data[0]:
+            return self._suggest_data[1], self._suggest_data[2]
+
+        async with self._suggest_lock:
+            now = time.monotonic()
+            if self._suggest_data and now < self._suggest_data[0]:
+                return self._suggest_data[1], self._suggest_data[2]
+
+            subj_stmt = (
+                select(Subject.name, Course.name, Term.kind, Term.number)
+                .select_from(Subject)
+                .join(Term, Subject.term_id == Term.id)
+                .join(Course, Term.course_id == Course.id)
+                .where(
+                    select(Paper.id)
+                    .where(Paper.subject_id == Subject.id, Paper.status == PaperStatus.published)
+                    .exists()
+                )
+                .order_by(Subject.name)
+            )
+            exam_stmt = (
+                select(Exam.name)
+                .where(
+                    select(Paper.id)
+                    .where(Paper.exam_id == Exam.id, Paper.status == PaperStatus.published)
+                    .exists()
+                )
+                .order_by(Exam.name)
+            )
+            subj_rows = (await session.execute(subj_stmt)).all()
+            exam_names = (await session.execute(exam_stmt)).scalars().all()
+
+            subjects: list[tuple[str, str, str, str]] = []
+            seen: set[str] = set()
+            for subject, course, kind, number in subj_rows:
+                kind_s = kind.value if hasattr(kind, "value") else kind
+                text = f"{subject} {course} {'Part' if kind_s == 'part' else 'Semester'} {number}"
+                if text not in seen:
+                    seen.add(text)
+                    subjects.append((text, text.lower(), subject.lower(), course.lower()))
+            exams = [(name, name.lower()) for name in exam_names]
+            self._suggest_data = (time.monotonic() + SUGGEST_CACHE_TTL, subjects, exams)
+            return subjects, exams
 
     async def suggest(self, session: AsyncSession, q: str, limit: int = 6) -> list[str]:
-        q = " ".join(re.findall(r"[a-z0-9]+", q.lower()))
-        if len(q) < 2:
+        q_norm = " ".join(re.findall(r"[a-z0-9]+", q.lower()))
+        if len(q_norm) < 2:
             return []
-        sim = func.greatest(
-            func.word_similarity(q, Subject.name),
-            func.word_similarity(q, Course.name),
-        )
-        stmt = (
-            select(Subject.name, Course.name, Term.kind, Term.number, sim.label("sim"))
-            .select_from(Subject)
-            .join(Term, Subject.term_id == Term.id)
-            .join(Course, Term.course_id == Course.id)
-            .where(or_(Subject.name.ilike(f"%{q}%"), Course.name.ilike(f"{q}%"), sim > 0.45))
-            .where(select(Paper.id).where(Paper.subject_id == Subject.id, Paper.status == "published").exists())
-            .order_by(sim.desc(), Subject.name)
-            .limit(limit * 3)
-        )
-        out: list[str] = []
-        for subject, course, kind, number, _ in (await session.execute(stmt)).all():
-            kind_s = kind.value if hasattr(kind, "value") else kind
-            text = f"{subject} {course} {'Part' if kind_s == 'part' else 'Semester'} {number}"
-            if text not in out:
-                out.append(text)
-            if len(out) >= limit:
-                break
+
+        subjects, exams = await self._get_suggest_catalog(session)
+        tokens = q_norm.split()
+
+        ranked: list[tuple[int, int, str]] = []
+        for text, text_lower, subj_lower, course_lower in subjects:
+            if not all(tok in text_lower for tok in tokens):
+                continue
+            if subj_lower.startswith(q_norm):
+                rank = 0
+            elif text_lower.startswith(q_norm):
+                rank = 1
+            elif course_lower.startswith(q_norm):
+                rank = 2
+            elif q_norm in text_lower:
+                rank = 3
+            else:
+                rank = 4
+            ranked.append((rank, len(text), text))
+
+        ranked.sort(key=lambda r: (r[0], r[1], r[2]))
+        out: list[str] = [r[2] for r in ranked[:limit]]
+
         if len(out) < limit:
-            exams = (await session.execute(select(Exam.name).where(Exam.name.ilike(f"%{q}%")).order_by(Exam.name).limit(limit))).scalars()
-            out += [n for n in exams if n not in out][: limit - len(out)]
+            exam_ranked: list[tuple[int, str]] = []
+            for name, name_lower in exams:
+                if name in out:
+                    continue
+                if all(tok in name_lower for tok in tokens):
+                    exam_ranked.append((0 if name_lower.startswith(q_norm) else 1, name))
+            exam_ranked.sort(key=lambda r: (r[0], r[1]))
+            out.extend(name for _, name in exam_ranked[: limit - len(out)])
         return out
 
 
-_backend: SearchBackend = PostgresSearch()
+_backend: PostgresSearch = PostgresSearch()
 
 
-def get_search_backend() -> SearchBackend:
+def get_search_backend() -> PostgresSearch:
     return _backend
+
+
+def clear_search_cache() -> None:
+    _backend.clear_cache()

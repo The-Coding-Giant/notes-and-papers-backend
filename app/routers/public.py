@@ -668,6 +668,27 @@ async def get_my_contact_messages(
 
 # ---------------------------------------------------------------------------------------- search
 
+async def _record_search_log(
+    query: str | None,
+    filters: dict[str, object],
+    results_count: int,
+    user_id: object | None,
+) -> None:
+    try:
+        async with get_session_factory()() as bg_session:
+            bg_session.add(
+                SearchLog(
+                    query=query,
+                    filters=filters,
+                    results_count=results_count,
+                    user_id=user_id,
+                )
+            )
+            await bg_session.commit()
+    except Exception:
+        log.debug("Failed to persist search log", exc_info=True)
+
+
 @router.get("/search", response_model=S.SearchResponse, dependencies=[Depends(rate_limit("search", 60, 60))])
 async def search(
     background: BackgroundTasks,
@@ -680,23 +701,40 @@ async def search(
     kind: S.PaperKind | None = None,
     page: int = Query(default=1, ge=1, le=500),
     size: int = Query(default=20, ge=1, le=50),
+    suggest_only: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
     user: CurrentUser | None = Depends(get_optional_user),
 ):
     backend = get_search_backend()
+    # Autocomplete requests (suggest_only=true, or legacy SearchBar size==1 calls with no filters)
+    # skip full COUNT/SELECT/facet scans and return suggestions directly from the cached catalog.
+    if suggest_only or (
+        size == 1 and page == 1 and bool(q.strip()) and not any((course, exam, term, subject, year, kind))
+    ):
+        suggestions = await backend.suggest(session, q) if q.strip() else []
+        return S.SearchResponse(
+            items=[],
+            total=0,
+            page=1,
+            size=size,
+            facets=S.Facets(exams=[], courses=[], years=[], kinds=[]),
+            suggestions=suggestions,
+        )
+
     f = SearchFilters(q=q, course=course, exam=exam, term=term, subject=subject, year=year, kind=kind, sort="relevance")
     items, total, facets = await backend.search(session, f, page, size)
     suggestions = await backend.suggest(session, q) if q.strip() else []
     if (q.strip() or course or exam or year or kind) and page == 1 and size > 1:
-        # size==1 is the instant-suggestion call from the search box; don't log every keystroke.
-        session.add(
-            SearchLog(
-                query=q.strip()[:200] or None,
-                filters={k: v for k, v in dict(course=course, exam=exam, term=term, subject=subject, year=year, kind=kind).items() if v},
-                results_count=total, user_id=user.id if user else None,
-            )
+        filters_meta = {
+            k: v for k, v in dict(course=course, exam=exam, term=term, subject=subject, year=year, kind=kind).items() if v
+        }
+        background.add_task(
+            _record_search_log,
+            q.strip()[:200] or None,
+            filters_meta,
+            total,
+            user.id if user else None,
         )
-        await session.commit()
     return S.SearchResponse(items=items, total=total, page=page, size=size, facets=facets, suggestions=suggestions)
 
 

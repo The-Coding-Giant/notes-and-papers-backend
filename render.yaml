@@ -16,10 +16,11 @@ services:
       - { key: DEV_AUTH, value: "false" }
       - { key: STORE_FILES, value: "true" }
       # --- website ---
-      - { key: NEXT_PUBLIC_SITE_URL, value: "https://notesandpapers.dpdns.org" }  # the website (CORS, sitemaps)
+      - { key: NEXT_PUBLIC_SITE_URL, value: "https://notesandpapers.in" }  # the website (CORS, sitemaps)
       - { key: REVALIDATE_SECRET, sync: false }             # same value as the website's REVALIDATE_SECRET
       - { key: INDEXNOW_KEY, sync: false }
       - { key: INTERNAL_API_TOKEN, sync: false }
+      - { key: AUDIT_LOG_ENABLED, value: "false" }
       # --- database and login ---
       - { key: DATABASE_URL, sync: false }                  # Supabase Session pooler string (port 5432), used for migrations
       - { key: SUPABASE_DB_POOLER_URL, sync: false }        # Supabase Transaction pooler (port 6543), used by the API only
@@ -29,22 +30,36 @@ services:
       - { key: BACKBLAZE_APPLICATION_KEY, sync: false }
       - { key: BACKBLAZE_BUCKET, value: my-pdf-vault }
       - { key: BACKBLAZE_ENDPOINT, value: "https://s3.eu-central-003.backblazeb2.com" }
+      - { key: NEW_BACKBLAZE_KEY_ID, sync: false }
+      - { key: NEW_BACKBLAZE_APPLICATION_KEY, sync: false }
+      - { key: NEW_BACKBLAZE_BUCKET, value: firstpdfvault }
+      - { key: NEW_BACKBLAZE_ENDPOINT, value: "https://s3.eu-central-003.backblazeb2.com" }
+      - { key: THIRD_BACKBLAZE_KEY_ID, sync: false }
+      - { key: THIRD_BACKBLAZE_APPLICATION_KEY, sync: false }
+      - { key: THIRD_BACKBLAZE_BUCKET, value: my-third-bucket }
+      - { key: THIRD_BACKBLAZE_ENDPOINT, value: "https://s3.us-east-005.backblazeb2.com" }
       - { key: STORAGE_PUBLIC_BASE, sync: false }
       - { key: DOWNLOAD_URL_TTL_SECONDS, value: "60" }
+      - { key: COVERS_AT_DOWNLOAD, value: "true" }
+      - { key: PUBLIC_ONLY_WITH_FILES, value: "true" }
       # --- PDF branding ---
-      - { key: BRAND_LINK_URL, value: "https://unione.onrender.com/notesandpapers" }  # written into every PDF
+      - { key: BRAND_LINK_URL, value: "https://notesandpapers.in" }  # written into every PDF
       - { key: BRAND_FOOTER_TEXT, value: "Download more Notes & Papers" }
       - { key: BRAND_TEXT, value: "Notes & Papers" }
-      - { key: BRAND_FIND_TEXT, value: "uoronline.com,rtuonline.com,pyqonline.com" }
+      - { key: BRAND_REMOVE_ANY_WATERMARK, value: "true" }
+      - { key: BRAND_FIND_TEXT, value: "uoronline.com,rtuonline.com,pyqonline.com,rajasthanboard.com" }
       - { key: COVER_FRONT_PATH, value: public/Notes_and_Papers_Front.pdf }
       - { key: COVER_BACK_PATH, value: public/Notes_and_Papers_Back.pdf }
       - { key: MAX_PDF_MB, value: "20" }
-      - { key: SOURCE_HOST_ALLOWLIST, value: "uoronline.com,rtuonline.com,pyqonline.com" }
+      - { key: SOURCE_HOST_ALLOWLIST, value: "uoronline.com,rtuonline.com,pyqonline.com,rajasthanboard.com" }
       - { key: BRAND_WORKERS, value: "2" }
-      # --- backups ---
+      # --- backups & outreach ---
       - { key: TELEGRAM_BOT_TOKEN, sync: false }
       - { key: TELEGRAM_BACKUP_CHANNEL_ID, sync: false }
       - { key: TELEGRAM_CHAT_ID, sync: false }              # alerts
+      - { key: TELEGRAM_PROMO_CHANNEL, sync: false }
+      - { key: GEMINI_API_KEY, sync: false }
+      - { key: GEMINI_MODEL, value: gemini-flash-lite-latest }
       - { key: GOOGLE_DRIVE_CREDENTIALS_JSON, sync: false } # optional
       - { key: GOOGLE_DRIVE_FOLDER_ID, sync: false }        # optional
       # --- optional ---
@@ -55,4 +70,4 @@ services:
       - { key: GITHUB_REPO, value: The-Coding-Giant/notes-and-papers-backend }
       - { key: GITHUB_WORKFLOW_FILE, value: daily-crawl.yml }
       - { key: GITHUB_TOKEN_DISPATCH, sync: false }
-      - { key: USER_AGENT, value: "NotesAndPapersBot/1.0 (+https://notesandpapers.dpdns.org/contact)" }
+      - { key: USER_AGENT, value: "NotesAndPapersBot/1.0 (+https://notesandpapers.in/contact)" }

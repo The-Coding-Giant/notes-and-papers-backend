@@ -44,7 +44,7 @@ def parse_rbse_slug(slug: str, heading: str = "") -> dict:
         return {
             "title": smart_title(s.replace("-", " ")),
             "subject": smart_title(s.replace("-", " ")),
-            "code": None,
+            "paper_code": None,
             "year": None,
             "session": None,
             "kind": "question_paper",

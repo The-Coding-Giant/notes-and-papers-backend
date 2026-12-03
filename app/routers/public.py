@@ -447,7 +447,7 @@ async def download_paper(
     if file is None:
         raise ApiError(404, "This PDF is being prepared. Please check back soon.")
     response = await file_response(
-        file, filename=f"{paper_slug}.pdf", inline=inline,
+        file, filename=f"{paper_slug}.pdf", inline=inline, allow_backup=not inline,
         ttl=300 if inline else get_settings().download_url_ttl_seconds,
     )
     if not inline:  # in-page preview is a view, not a download; counted after the file is on its way
@@ -555,7 +555,7 @@ async def download_note(slug: str, inline: bool = False, session: AsyncSession =
     file = await session.get(File, note.file_id) if note and note.file_id else None
     if note is None or file is None:
         raise ApiError(404, "Note not found")
-    return await file_response(file, filename=f"{note.slug}.pdf", inline=inline)
+    return await file_response(file, filename=f"{note.slug}.pdf", inline=inline, allow_backup=not inline)
 
 
 @router.post("/contact", response_model=S.ReportOut, status_code=201, dependencies=[Depends(rate_limit("contact", 30, 3600))])

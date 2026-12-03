@@ -305,7 +305,12 @@ def _object_missing(error: Exception) -> bool:
     return code in ("NoSuchKey", "404", "NotFound")
 
 
-async def file_response(file: File, *, filename: str | None = None, inline: bool = False, ttl: int = 300) -> Response:
+async def file_response(
+    file: File, *, filename: str | None = None, inline: bool = False, ttl: int = 300, allow_backup: bool = True
+) -> Response:
+    """`allow_backup=False`: never send the file through this server from the Telegram backup. Used for the free in-page preview:
+    when the buckets refuse, the preview is simply unavailable instead of every visitor pulling a whole PDF through Render, whose
+    monthly bandwidth is small (a signed-in download may still use the backup)."""
     for name, flag in (("third", "in_third_bucket"), ("new", "in_new_bucket")):
         if getattr(file, flag, False):
             link = await _bucket_link(name, file, filename, inline, ttl)
@@ -341,7 +346,7 @@ async def file_response(file: File, *, filename: str | None = None, inline: bool
                 if not reachable:
                     _trip("old")
                 log.warning("could not read %s from storage", file.r2_key, exc_info=not reachable)
-        data = await _telegram_bytes(file, reachable)
+        data = await _telegram_bytes(file, reachable) if allow_backup else None
         if data is not None:
             merged = await _with_covers(file, data, cache_key, chosen)
             return _pdf(merged, filename, inline, _promote_task(storage, file, data, merged))
@@ -370,7 +375,7 @@ async def file_response(file: File, *, filename: str | None = None, inline: bool
         url = await asigned_url(file.r2_key, ttl, filename, inline)
         if url:
             return RedirectResponse(url, status_code=302)
-    data = await _telegram_bytes(file, reachable)
+    data = await _telegram_bytes(file, reachable) if allow_backup else None
     if data is not None:
         # The Telegram copy of a paper we have already finished is its original, without covers: add them here.
         if not await asyncio.to_thread(_has_covers, data, get_settings()):

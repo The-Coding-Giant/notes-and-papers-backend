@@ -422,7 +422,16 @@ async def cmd_new_bucket_sync(args) -> int:
     from app.ingest.new_bucket import sync_new_bucket
 
     async with db.get_session_factory()() as s:
-        result = await sync_new_bucket(s, top=args.top, apply=args.apply, rebuild=args.rebuild, bucket=args.bucket)
+        result = await sync_new_bucket(
+            s,
+            top=args.top,
+            apply=args.apply,
+            rebuild=args.rebuild,
+            bucket=args.bucket,
+            only_new=args.only_new,
+            skip_old=args.skip_old,
+            workers=args.workers,
+        )
     for k, v in result.items():
         print(f"{k}: {v}")
     return 0
@@ -538,7 +547,10 @@ def main(argv: list[str] | None = None) -> int:
     nb = sub.add_parser("new-bucket-sync", help="keep the finished PDFs of the most downloaded papers in the new Backblaze bucket")
     nb.add_argument("--top", type=int, default=100, help="how many of the most downloaded papers in total (default 100; later 500)")
     nb.add_argument("--apply", action="store_true", help="really upload and mark them (without it nothing is changed)")
-    nb.add_argument("--bucket", choices=("new", "third"), default="new", help="which extra bucket to fill (default: new)")
+    nb.add_argument("--bucket", choices=("new", "third", "both"), default="new", help="which extra bucket(s) to fill (default: new)")
+    nb.add_argument("--only-new", action="store_true", help="select only papers not yet in either bucket 2 or bucket 3")
+    nb.add_argument("--skip-old", action="store_true", help="do not try to update the first (old) bucket")
+    nb.add_argument("--workers", type=int, default=5, help="parallel downloads/uploads (default 5)")
     nb.add_argument("--rebuild", action="store_true", help="redo papers already in the new bucket (after the covers changed)")
     ru = sub.add_parser("rollup-events", help="store daily analytics summaries in the new bucket and delete old event detail")
     ru.add_argument("--apply", action="store_true", help="really store and delete (without it nothing is changed)")

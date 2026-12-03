@@ -431,6 +431,7 @@ async def cmd_new_bucket_sync(args) -> int:
             only_new=args.only_new,
             skip_old=args.skip_old,
             workers=args.workers,
+            slugs=[x.strip() for x in open(args.slugs_file, encoding='utf-8').read().split() if x.strip()] if args.slugs_file else None,
         )
     for k, v in result.items():
         print(f"{k}: {v}")
@@ -551,6 +552,7 @@ def main(argv: list[str] | None = None) -> int:
     nb.add_argument("--only-new", action="store_true", help="select only papers not yet in either bucket 2 or bucket 3")
     nb.add_argument("--skip-old", action="store_true", help="do not try to update the first (old) bucket")
     nb.add_argument("--workers", type=int, default=5, help="parallel downloads/uploads (default 5)")
+    nb.add_argument("--slugs-file", help="a text file with one paper slug per line: only these papers are moved")
     nb.add_argument("--rebuild", action="store_true", help="redo papers already in the new bucket (after the covers changed)")
     ru = sub.add_parser("rollup-events", help="store daily analytics summaries in the new bucket and delete old event detail")
     ru.add_argument("--apply", action="store_true", help="really store and delete (without it nothing is changed)")

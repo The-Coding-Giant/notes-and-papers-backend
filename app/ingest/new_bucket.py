@@ -60,7 +60,8 @@ async def _upload_one_bucket(bucket_name: str, key: str, data: bytes) -> tuple[s
 
 async def sync_new_bucket(
     session: AsyncSession, *, top: int = 100, apply: bool = False, rebuild: bool = False, bucket: str = "new",
-    only_new: bool = False, skip_old: bool = False, workers: int = 5, log: Callable[[str], None] = print
+    only_new: bool = False, skip_old: bool = False, workers: int = 5, slugs: list[str] | None = None,
+    log: Callable[[str], None] = print
 ) -> dict:
     s = get_settings()
     if bucket not in ("new", "third", "both"):
@@ -92,6 +93,8 @@ async def sync_new_bucket(
     )
     if only_new:
         stmt = stmt.where(File.in_new_bucket.is_(False), File.in_third_bucket.is_(False))
+    if slugs:  # only these papers (for example the ones requested most in the last hours), whatever their rank
+        stmt = stmt.where(Paper.slug.in_(slugs))
     rows = (
         await session.execute(
             stmt.group_by(File.id)

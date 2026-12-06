@@ -13,8 +13,9 @@ from app.db.models import ChatConversation, ChatMessage
 
 # Sent once, straight after a person's first message, so they are not left waiting. Most requests are for a paper we already have.
 FIRST_REPLY = (
-    "Thanks for your message! Your paper is probably already on the website. Please search for it, or look for it in the "
-    "categories. If you cannot find it, reply here with the paper name and the year, and we will add it."
+    "Thanks for your message! Your paper is probably already on our website: search for it at https://notesandpapers.in/search "
+    "or browse the categories at https://notesandpapers.in . If you cannot find it, reply here with the paper name and the year, "
+    "and our team will look into it."
 )
 
 

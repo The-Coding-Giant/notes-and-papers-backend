@@ -41,11 +41,13 @@ def parse_rbse_slug(slug: str, heading: str = "") -> dict:
     s = slug.lower().strip()
     m = re.match(r"^rajasthan-board-class-(\d+)-(.*)$", s)
     if not m:
+        # Other slugs (for example the KG / UKG classes) keep their plain title, but a year at the end is still the year.
+        ym2 = re.search(r"-((?:19|20)\d\d)$", s)
         return {
             "title": smart_title(s.replace("-", " ")),
             "subject": smart_title(s.replace("-", " ")),
             "paper_code": None,
-            "year": None,
+            "year": int(ym2.group(1)) if ym2 else None,
             "session": None,
             "kind": "question_paper",
             "class_num": None,

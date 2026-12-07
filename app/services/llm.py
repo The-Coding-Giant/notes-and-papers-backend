@@ -5,6 +5,8 @@ Used only by the daily outreach job (app/outreach) and never on a visitor's requ
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import logging
 
@@ -20,21 +22,28 @@ class LlmUnavailable(RuntimeError):
     pass
 
 
-async def generate(system: str, prompt: str, *, json_output: bool = False, max_tokens: int = 900, temperature: float = 0.7) -> str:
+async def generate(
+    system: str, prompt: str, *, json_output: bool = False, max_tokens: int = 900, temperature: float = 0.7, pdf: bytes | None = None
+) -> str:
     """The model's answer as text (a JSON string when json_output). Raises LlmUnavailable on any problem."""
     s = get_settings()
     if not s.gemini_api_key:
         raise LlmUnavailable("GEMINI_API_KEY is not set")
     body: dict = {
         "systemInstruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "contents": [{"role": "user", "parts": [{"text": prompt}] + (
+            [{"inline_data": {"mime_type": "application/pdf", "data": base64.b64encode(pdf).decode()}}] if pdf else [])}],
         "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
     }
     if json_output:
         body["generationConfig"]["responseMimeType"] = "application/json"
     try:
-        async with httpx.AsyncClient(timeout=40) as c:
-            r = await c.post(URL.format(model=s.gemini_model), headers={"x-goog-api-key": s.gemini_api_key}, json=body)
+        async with httpx.AsyncClient(timeout=90 if pdf else 40) as c:
+            for wait in (4, 12, 30, None):  # the free service is sometimes busy (503) or rate limited (429): wait and try again
+                r = await c.post(URL.format(model=s.gemini_model), headers={"x-goog-api-key": s.gemini_api_key}, json=body)
+                if r.status_code not in (429, 500, 503) or wait is None:
+                    break
+                await asyncio.sleep(wait)
         r.raise_for_status()
         parts = r.json()["candidates"][0]["content"]["parts"]
         return "".join(p.get("text", "") for p in parts).strip()

@@ -26,6 +26,7 @@ from app.db.models import (
     File,
     Note,
     Paper,
+    PaperContent,
     PaperListing,
     PaperStatus,
     Report,
@@ -359,6 +360,7 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
         .limit(6)
     )
     related = (await session.execute(related_q)).all()
+    article_row = await session.get(PaperContent, m["id"])
 
     return S.PaperDetail(
         **base.model_dump(),
@@ -368,6 +370,7 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
         pages=m["pages"], download_count=m["download_count"], view_count=m["view_count"],
         published_at=m["published_at"],
         related=[to_summary(r) for r in related], other_years=[to_summary(r) for r in other_years],
+        article=article_row.content if article_row else None,
     )
 
 

@@ -62,6 +62,7 @@ class PaperDetail(PaperSummary):
     published_at: datetime | None
     related: list[PaperSummary]
     other_years: list[PaperSummary]
+    article: dict | None = None  # the written overview (about, pattern, topics, tips, faqs), when one exists
 
 
 class TermSummary(BaseModel):

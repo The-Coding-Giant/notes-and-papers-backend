@@ -423,6 +423,17 @@ class SeoPage(Base):
     issues: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
 
 
+class PaperContent(Base):
+    """The written overview of one paper (see app/outreach/paper_articles.py). One row per paper; deleting it just hides the text."""
+
+    __tablename__ = "paper_content"
+    paper_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("papers.id", ondelete="CASCADE"), primary_key=True)
+    content: Mapped[dict] = mapped_column(JSONB)
+    facts_hash: Mapped[str] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _now()
+
+
 class Setting(Base):
     __tablename__ = "settings"
     key: Mapped[str] = mapped_column(Text, primary_key=True)

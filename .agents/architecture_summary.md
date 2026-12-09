@@ -46,15 +46,15 @@ The backend is a high-performance Python 3.12+ FastAPI application paired with a
 
 ### `app/db/` — Persistence Layer
 - `session.py`: Async SQLAlchemy engine (`create_async_engine`) and session factory (`async_sessionmaker[AsyncSession]`) using `asyncpg`. Configured for connection pooling with Supabase pooler on port 5432.
-- `models.py`: Declarative SQLAlchemy models covering universities, courses, terms, subjects, exams (with `kind='exam'|'board'|'university'`), papers, files, search logs, downloads, bookmarks, reports, and audit logs.
+- `models.py`: Declarative SQLAlchemy models covering universities, courses, terms, subjects, exams (with `kind='exam'|'board'|'university'`), papers, files, search logs, bookmarks, reports, and audit logs.
 - `migrations/`: Alembic database version control scripts.
 
 ### `app/routers/` — HTTP API Layer
 - `public.py`: Publicly accessible reads: `/universities`, `/courses`, `/terms`, `/subjects`, `/papers`, `/exams`, `/catalog`, `/search`, `/stats`, `/features`, `/redirects`, `/sitemap`.
 - `auth.py`: Authentication endpoints: `/auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`.
-- `me.py`: User profile, personal bookmark collection, download history, and user paper upload flows (`/uploads/presign`, `/uploads/complete`).
+- `me.py`: User profile, personal bookmark collection and user paper upload flows (`/uploads/presign`, `/uploads/complete`).
 - `admin.py`: Privileged management: paper review queue, bulk publish/unpublish/reject/merge, sources manager, crawler run history, subject editor, SEO inspection, user roles, system settings.
-- `ops.py`: Operational tracking and background job management: client analytics events, manual source imports, PDF batch branding triggers, diagnostic test suite, daily sync dispatches.
+- `ops.py`: Operational tracking and background job management: client analytics events (excluding download activity), manual source imports, PDF batch branding triggers, diagnostic test suite, daily sync dispatches.
 - `internal.py`: Internal webhook callbacks: Next.js on-demand ISR revalidation and IndexNow pinging.
 - `dev.py`: Development-only authentication generator (`POST /dev/login`), hard-disabled when `ENVIRONMENT=production`.
 

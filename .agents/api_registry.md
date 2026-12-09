@@ -29,7 +29,7 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `GET` | `/api/v1/exams/{slug}` | Public | `slug` | `ExamDetail` with exam description, source URL, and papers. |
 | `GET` | `/api/v1/papers` | Public | `course`, `term`, `subject`, `exam`, `year`, `kind`, `sort`, `page`, `page_size` | `Paginated[PaperSummary]` filterable by taxonomy. |
 | `GET` | `/api/v1/papers/{slug}` | Public | `slug` | `PaperDetail` with file size, pages, subject, terms, source info. |
-| `GET` | `/api/v1/papers/{slug}/download` | Public | `slug`, `?inline=true` (30 req/min) | Increments download count; 302 to a presigned B2 URL (new bucket first for top papers, then old) or streams the branded PDF (Telegram fallback / build). Signed-out callers need header `X-Free-Download: <REVALIDATE_SECRET>` (the website's 2 free downloads). |
+| `GET` | `/api/v1/papers/{slug}/download` | Public | `slug`, `?inline=true` (30 req/min) | Returns 302 to a presigned B2 URL (new bucket first for top papers, then old) or streams the branded PDF (Telegram fallback / build). Signed-out callers need header `X-Free-Download: <REVALIDATE_SECRET>` (the website's 2 free downloads). |
 | `GET` | `/api/v1/redirects/{entity}/{slug}` | Public | `entity`, `slug` | Looks up 301 redirects for modified or canonicalized slugs. |
 | `GET` | `/api/v1/search` | Public | `q`, `university`, `course`, `subject`, `exam`, `year`, `page` (60 req/min) | `SearchResponse` containing `items`, `facets`, and `suggestions`. |
 | `GET` | `/api/v1/notes` | Public | `subject`, `page`, `page_size` | `Paginated[NoteSummary]` student-uploaded study notes. |
@@ -41,7 +41,7 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `POST` | `/api/v1/chat/messages` | Public | `{guest_id?, name?, email?, text}` (60 req/min) | `GuestChatStateOut` appends guest message to their single conversation and increments `unread_by_admin`. |
 | `POST` | `/api/v1/chat/read` | Public | `?guest_id=&email=` (120 req/min) | Clears `unread_by_guest` counter for this conversation. |
 | `GET` | `/api/v1/seo/sitemap/{type}` | Public | `type` (`courses`\|`papers`\|`subjects`\|`exams`), `page` | `SitemapPage` list of URLs with `lastmod` timestamps for XML sitemaps. |
-| `POST` | `/api/v1/events` | Public | `{type, path, paper_id, query, session_id, meta}` (120 req/min) | Ingests client analytics events (fire-and-forget). |
+| `POST` | `/api/v1/events` | Public | `{type, path, paper_id, query, session_id, meta}` (120 req/min) | Ingests client analytics events (fire-and-forget). Discards retired download event types and views of paper download URLs. |
 | `POST` | `/api/v1/events/batch` | Public | `{events: [...]}` max 50 (60 req/min) | Several analytics events in one request; both routes only enqueue, a background task writes them every 5 s. |
 
 ---
@@ -60,7 +60,6 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `GET` | `/api/v1/me/bookmarks` | Authenticated | `page`, `page_size` | `Paginated[PaperSummary]` of saved papers. |
 | `POST` | `/api/v1/me/bookmarks` | Authenticated | `{paper_slug}` | Adds paper to user's saved list. |
 | `DELETE` | `/api/v1/me/bookmarks/{slug}` | Authenticated | `slug` | Removes paper from user's saved list. |
-| `GET` | `/api/v1/me/downloads` | Authenticated | `page`, `page_size` | List of user's previously downloaded papers. |
 | `POST` | `/api/v1/uploads/presign` | Authenticated | `{filename, size_bytes, mime}` (20 req/hr) | Obtains direct S3 upload URL for user submission. |
 | `POST` | `/api/v1/uploads/complete` | Authenticated | `{key, title, subject_id, exam_id, year, kind}` | Submits uploaded paper into `pending_review` state. |
 
@@ -103,7 +102,7 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 | `GET` | `/overview` | Admin | High-level statistics on papers, users, crawl health. |
 | `GET` | `/insights/searches` | Admin | Top search queries and trending terms. |
 | `GET` | `/insights/no-results` | Admin | Search queries that returned 0 results (unmet demand). |
-| `GET` | `/insights/downloads` | Admin | Most downloaded papers by week and month. |
+| `GET` | `/insights/downloads` | Admin | Retired analytics endpoint. Returns an empty array for older clients. |
 | `GET` | `/seo/overview`, `/seo/pages`, `/seo/issues` | Admin | Google Search Console sync data and indexing errors. |
 | `GET` | `/users`, `PATCH /users/{id}` | Admin | User role management (`user`, `moderator`, `admin`, ban). |
 | `GET` | `/settings`, `PUT /settings` | Admin | Read and update system settings JSON key-values. |
@@ -116,7 +115,7 @@ All endpoints are mounted under `/api/v1` (except root health probes `/health` a
 
 | Method | Path | Min Role | Description |
 |---|---|---|---|
-| `GET` | `/analytics` | Admin | Aggregate time-series analytics (views, downloads, searches). |
+| `GET` | `/analytics` | Admin | Aggregate time-series analytics for views and searches. The retired download rankings and funnel are empty for older clients. |
 | `GET` | `/branding` | Admin | Status of PDF watermark replacement and cover stamping. |
 | `POST` | `/branding` | Admin | Dispatches background batch worker to brand unbranded PDFs. |
 | `POST` | `/imports` | Admin | Starts async import from local disk or archive. |

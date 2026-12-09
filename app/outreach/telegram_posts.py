@@ -54,7 +54,7 @@ def _recent(state: dict, url: str) -> bool:
 def _pick(targets: list[Target], state: dict) -> Target | None:
     fresh = [t for t in targets if not _recent(state, t.url)]
     # The most wanted pages first: downloads count most, then how many papers there are.
-    return max(fresh, key=lambda t: (t.downloads, t.papers), default=None)
+    return max(fresh, key=lambda t: t.papers, default=None)
 
 
 def _facts(t: Target) -> str:

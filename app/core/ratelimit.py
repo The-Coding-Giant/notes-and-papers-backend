@@ -6,7 +6,6 @@ running more than one instance. Usage: `dependencies=[Depends(rate_limit("search
 
 from __future__ import annotations
 
-import hashlib
 import time
 from collections import defaultdict, deque
 
@@ -24,12 +23,6 @@ def client_ip(request: Request) -> str:
         if fwd:
             return fwd.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
-
-
-def ip_hash(request: Request) -> str:
-    """Stored in downloads.ip_hash; salted so it cannot be reversed with a rainbow table of IPv4 space."""
-    salt = get_settings().internal_api_token or "pyq"
-    return hashlib.sha256(f"{salt}:{client_ip(request)}".encode()).hexdigest()[:32]
 
 
 def reset() -> None:

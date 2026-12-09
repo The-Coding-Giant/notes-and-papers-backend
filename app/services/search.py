@@ -230,7 +230,7 @@ class PostgresSearch:
             published_papers(
                 *SUMMARY_COLUMNS,
                 Paper.id.label("_paper_id"),
-                Paper.download_count.label("_download_count"),
+                Paper.view_count.label("_view_count"),
                 latest_expr.label("_latest"),
             )
             .where(*where)
@@ -240,7 +240,7 @@ class PostgresSearch:
         clean = " ".join(pq.terms)
         latest_col = matched.c._latest.desc().nulls_last()
         if f.sort == "popular":
-            order = [matched.c._download_count.desc(), latest_col, matched.c._paper_id.desc()]
+            order = [matched.c._view_count.desc(), latest_col, matched.c._paper_id.desc()]
         elif f.sort == "year":
             order = [matched.c.year.desc().nulls_last(), latest_col, matched.c.title, matched.c._paper_id.desc()]
         elif f.sort == "latest" or not clean:

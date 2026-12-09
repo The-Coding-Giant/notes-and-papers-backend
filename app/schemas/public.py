@@ -57,7 +57,7 @@ class PaperDetail(PaperSummary):
     content_excerpt: str | None
     rights_status: RightsStatusT
     pages: int | None
-    download_count: int
+    download_count: int = 0  # Legacy API field. Download counts are no longer collected.
     view_count: int
     published_at: datetime | None
     related: list[PaperSummary]

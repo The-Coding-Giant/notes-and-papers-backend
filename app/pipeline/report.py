@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
     CrawlRun,
-    Event,
     Paper,
     PaperStatus,
     Report,
@@ -89,15 +88,7 @@ async def build_weekly_report(session: AsyncSession) -> tuple[str, str]:
                    func.count().filter(SeoPage.indexed.is_(True)), func.count())
         )
     ).one()
-    sent = (Event.type == "download_success", Event.created_at >= since)
-    downloads = (await session.execute(select(func.count()).where(*sent))).scalar_one()
     searches = (await session.execute(select(func.count()).where(SearchLog.created_at >= since))).scalar_one()
-    top_papers = (
-        await session.execute(
-            select(Paper.title, func.count(Event.id)).join(Event, Event.paper_id == Paper.id)
-            .where(*sent).group_by(Paper.id).order_by(func.count(Event.id).desc()).limit(5)
-        )
-    ).all()
     losing = (
         await session.execute(
             select(SeoPage.url, SeoPage.impressions, SeoPage.position)
@@ -108,9 +99,7 @@ async def build_weekly_report(session: AsyncSession) -> tuple[str, str]:
 
     lines = ["Weekly report", ""]
     lines.append(f"Search Console (28d): {int(seo[0])} clicks, {int(seo[1])} impressions; {seo[2]}/{seo[3]} tracked pages indexed.")
-    lines.append(f"This week: {searches} searches, {downloads} downloads.")
-    if top_papers:
-        lines += ["", "Top downloads:"] + [f"  - {t} ({n})" for t, n in top_papers]
+    lines.append(f"This week: {searches} searches.")
     if losing:
         lines += ["", "High impressions but position > 10 (improve these):"] + [
             f"  - {u} ({i} impr., pos {float(p):.1f})" for u, i, p in losing

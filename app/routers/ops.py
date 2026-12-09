@@ -20,7 +20,7 @@ from app.core.ratelimit import rate_limit
 from app.db.models import Event, Job, RunStatus
 from app.db.session import get_session, get_session_factory
 from app.services import rollup
-from app.services.insights import ranked_downloads, ranked_searches
+from app.services.insights import ranked_searches
 from app.services.revalidate import revalidate
 
 log = logging.getLogger(__name__)
@@ -28,8 +28,8 @@ public = APIRouter()
 admin = APIRouter(dependencies=[Depends(require_admin)])
 
 EventType = Literal[
-    "page_view", "search", "result_click", "resource_view", "download_attempt",
-    "login_required", "login", "signup",
+    "page_view", "search", "result_click", "resource_view", "login", "signup",
+    "download", "download_attempt", "download_click", "download_success", "login_required",
 ]
 
 
@@ -95,6 +95,9 @@ async def ingest_event_batch(body: EventBatchIn, user: CurrentUser | None = Depe
     if _flusher is None or _flusher.done():
         _flusher = asyncio.create_task(_flush_loop())
     for event in body.events:
+        # Older browser tabs may still send download events alongside regular page views.
+        if rollup.is_download_activity(event.type, event.path):
+            continue
         try:
             _EVENT_QUEUE.put_nowait((event, user.id if user else None))
         except asyncio.QueueFull:
@@ -103,6 +106,8 @@ async def ingest_event_batch(body: EventBatchIn, user: CurrentUser | None = Depe
 
 @public.post("/events", status_code=204, dependencies=[Depends(rate_limit("events", 120, 60))])
 async def ingest_event(body: EventIn, user: CurrentUser | None = Depends(get_optional_user)):
+    if rollup.is_download_activity(body.type, body.path):
+        return
     global _flusher
     if _flusher is None or _flusher.done():
         _flusher = asyncio.create_task(_flush_loop())
@@ -160,7 +165,6 @@ async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncS
            group by 1 order by n desc limit 15"""
     )
     top_searches = [{**row, "n": row["count"]} for row in await ranked_searches(session, days)]
-    top_papers = await ranked_downloads(session, days)
     sessions = (await session.execute(text("select count(distinct session_id) from events where created_at >= :since"), {"since": since})).scalar_one()
     archive_info = None
     if reaches_archive:
@@ -172,14 +176,12 @@ async def analytics(days: int = Query(default=30, ge=1, le=180), session: AsyncS
         daily += [{"day": r["day"], "type": r["type"], "n": r["n"]} for r in arc.daily]
         top_pages = [{"path": p, "n": n} for p, n in (Counter({r["path"]: r["n"] for r in top_pages}) + arc.pages).most_common(15)]
         top_sources = [{"src": k, "n": n} for k, n in (Counter({r["src"]: r["n"] for r in top_sources}) + arc.sources).most_common(15)]
-    funnel = [
-        {"step": "Resource views", "n": totals.get("resource_view", 0)},
-        {"step": "Download clicks", "n": totals.get("download_attempt", 0)},
-        {"step": "Sent to login", "n": totals.get("login_required", 0)},
-        {"step": "Downloads", "n": totals.get("download_success", 0)},
-    ]
+    totals = {kind: n for kind, n in totals.items() if not rollup.is_download_activity(kind)}
+    daily = [r for r in daily if not rollup.is_download_activity(r["type"])]
+    hourly = [r for r in hourly if not rollup.is_download_activity(r["type"])]
+    top_pages = [r for r in top_pages if not rollup.is_download_activity("page_view", r["path"])]
     return {"days": days, "totals": totals, "sessions": sessions, "daily": daily, "hourly": hourly, "top_pages": top_pages, "top_sources": top_sources,
-            "top_searches": top_searches, "top_papers": top_papers, "funnel": funnel, "archive": archive_info}
+            "top_searches": top_searches, "top_papers": [], "funnel": [], "archive": archive_info}
 
 
 # ---------------------------------------------------------------------------------------- scrape + import jobs

@@ -1,7 +1,7 @@
-"""Pre-build the finished PDF (stored paper + front and back cover) of the most downloaded papers.
+"""Pre-build the finished PDF (stored paper + front and back cover) of the most viewed papers.
 
 Without this, the first visitor of each paper waits while the API builds it, and until then every download is sent by the API
-itself. The most downloaded papers are done in advance, so their visitors get a storage link from the start.
+itself. The most viewed papers are done in advance, so their visitors get a storage link from the start.
 
 For each paper: read the stored file, check it against its recorded SHA-256, build the finished PDF with the current covers,
 then hand both to `filesend._promote`, which only replaces the stored file after the original has been verified in (or copied
@@ -27,14 +27,14 @@ from app.services.storage import aget, ahead, sha256_hex
 async def promote_top(
     session: AsyncSession, *, top: int = 100, dry_run: bool = True, log: Callable[[str], None] = print
 ) -> dict:
-    downloads = func.max(Paper.download_count).label("downloads")
+    views = func.max(Paper.view_count).label("views")
     rows = (
         await session.execute(
-            select(File.id, File.sha256, File.r2_key, File.backup_telegram_file_id, File.size_bytes, downloads, func.min(Paper.slug))
+            select(File.id, File.sha256, File.r2_key, File.backup_telegram_file_id, File.size_bytes, views, func.min(Paper.slug))
             .join(Paper, Paper.file_id == File.id)
             .where(File.needs_covers.is_(True), Paper.status == PaperStatus.published)
             .group_by(File.id)
-            .order_by(downloads.desc())
+            .order_by(views.desc(), File.id)
             .limit(top)
         )
     ).all()
@@ -44,7 +44,7 @@ async def promote_top(
         f"{len(rows)} paper files selected, {'DRY RUN (nothing is changed)' if dry_run else 'APPLYING'}")
     out = {"selected": len(rows), "replaced": 0, "skipped": 0, "failed": 0, "bytes_before": 0, "bytes_after": 0}
     for i, (fid, sha, key, backup_id, _size, count, slug) in enumerate(rows, 1):
-        tag = f"[{i}/{len(rows)}] {slug} ({count} downloads)"
+        tag = f"[{i}/{len(rows)}] {slug} ({count} views)"
         try:
             original = await aget(key)
         except Exception as e:  # noqa: BLE001

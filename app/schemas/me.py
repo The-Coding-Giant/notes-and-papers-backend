@@ -1,12 +1,9 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
-
-from app.schemas.public import PaperSummary
 
 
 class MeOut(BaseModel):
@@ -36,11 +33,6 @@ class ProfileIn(BaseModel):
 
 class BookmarkIn(BaseModel):
     paper_slug: str = Field(min_length=1, max_length=300)
-
-
-class DownloadItem(BaseModel):
-    paper: PaperSummary
-    downloaded_at: datetime
 
 
 class PresignIn(BaseModel):

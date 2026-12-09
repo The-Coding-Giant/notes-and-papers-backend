@@ -39,7 +39,7 @@ class AdminPaper(BaseModel):
     preview_url: str | None = None
     rights_status: RightsT
     missing_from_source: bool
-    download_count: int
+    download_count: int = 0  # Legacy API field. Download counts are no longer collected.
     meta_title: str | None
     meta_description: str | None
     content_excerpt: str | None = None

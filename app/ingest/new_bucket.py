@@ -1,9 +1,9 @@
-"""Keep the finished PDF (paper + front and back cover) of the most downloaded papers in an extra Backblaze bucket: the NEW
+"""Keep the finished PDF (paper + front and back cover) of the most viewed papers in an extra Backblaze bucket: the NEW
 (second) one, with bucket="third" the THIRD one, or with bucket="both" BOTH extra buckets.
 
 Papers marked `files.in_third_bucket` are served from Bucket 3 first, then Bucket 2 (`files.in_new_bucket`), then Bucket 1
 and Telegram (see services/filesend.py). Running with `--only-new` skips everything already in Bucket 2 or Bucket 3 so `--top 100`
-moves the next 100 unmigrated most-downloaded papers without overlapping existing ones.
+moves the next 100 unmigrated most-viewed papers without overlapping existing ones.
 
 For each paper, in this order of trust:
   1. the Telegram backup, accepted only when its SHA-256 equals the one recorded for the file (so it is the untouched original);
@@ -74,7 +74,6 @@ async def sync_new_bucket(
                 f"{b.upper()}_BACKBLAZE_APPLICATION_KEY, {b.upper()}_BACKBLAZE_BUCKET and {b.upper()}_BACKBLAZE_ENDPOINT."
             )
 
-    downloads = func.max(Paper.download_count).label("downloads")
     views = func.max(Paper.view_count).label("views")
     stmt = (
         select(
@@ -85,7 +84,7 @@ async def sync_new_bucket(
             File.in_new_bucket,
             File.in_third_bucket,
             File.needs_covers,
-            downloads,
+            views,
             func.min(Paper.slug),
         )
         .join(Paper, Paper.file_id == File.id)
@@ -98,7 +97,7 @@ async def sync_new_bucket(
     rows = (
         await session.execute(
             stmt.group_by(File.id)
-            .order_by(downloads.desc(), views.desc())
+            .order_by(views.desc(), File.id)
             .limit(top)
         )
     ).all()
@@ -115,7 +114,7 @@ async def sync_new_bucket(
 
     async def process_one(idx: int, row) -> None:
         fid, sha, key, backup_id, in_new, in_third, needs, count, slug = row
-        tag = f"[{idx}/{len(rows)}] {slug} ({count} downloads)"
+        tag = f"[{idx}/{len(rows)}] {slug} ({count} views)"
         already_done = (in_new and in_third) if bucket == "both" else (in_third if bucket == "third" else in_new)
         if already_done and not rebuild:
             out["already"] += 1

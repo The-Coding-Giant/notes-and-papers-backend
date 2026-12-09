@@ -234,7 +234,7 @@ async def select_rows(session: AsyncSession, o: BrandOptions) -> list[Row]:
         .join(Source, Source.id == Paper.source_id)
         .where(Paper.status == PaperStatus.published, Paper.original_pdf_url.is_not(None))
         # Papers people already open or try to download come first, so the most wanted ones are stored soonest.
-        .order_by(Paper.download_count.desc(), Paper.view_count.desc(), Paper.published_at.nulls_last(), Paper.id)
+        .order_by(Paper.view_count.desc(), Paper.published_at.nulls_last(), Paper.id)
     )
     if not o.force:
         stmt = stmt.where(Paper.branded_at.is_(None))

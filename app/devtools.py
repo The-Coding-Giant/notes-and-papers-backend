@@ -14,7 +14,6 @@ from app.core.text import clip, slugify
 from app.db.models import (
     Bookmark,
     Course,
-    Download,
     File,
     Note,
     Paper,
@@ -128,7 +127,7 @@ async def remove_demo_data(session: AsyncSession) -> int:
     ids = [r[0] for r in rows]
     file_ids = {r[1] for r in rows if r[1]}
     if ids:
-        for model in (Download, Bookmark, Report):
+        for model in (Bookmark, Report):
             await session.execute(delete(model).where(model.paper_id.in_(ids)))
         await session.execute(delete(Paper).where(Paper.id.in_(ids)))
         if file_ids:  # only files that belonged to demo papers, and only if nothing else (papers, notes) uses them

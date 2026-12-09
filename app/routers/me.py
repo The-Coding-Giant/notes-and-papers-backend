@@ -1,4 +1,4 @@
-"""Authenticated user endpoints: profile, bookmarks, download history, uploads (docs/projectflow.md sections 12, 15)."""
+"""Authenticated user endpoints: profile, bookmarks, uploads (docs/projectflow.md sections 12, 15)."""
 
 from __future__ import annotations
 

@@ -3,8 +3,8 @@
 Every page view and click is an `events` row (about 260 bytes, tens of thousands a day). The database has a small free quota, so:
 
 * the last KEEP_RAW_DAYS days stay in `events` (live charts, the hourly view, the newest numbers);
-* every complete day older than that is boiled down to one small JSON summary (totals, visits, top pages, top sources, top
-  papers) written to `stats/daily/<day>.json` in the new bucket, and added to `stats/index.json`;
+* every complete day older than that is boiled down to one small JSON summary (totals, visits, top pages, top sources)
+  written to `stats/daily/<day>.json` in the new bucket, and added to `stats/index.json`;
 * only after the summary is stored and checked is the raw detail deleted.
 
 The admin analytics page reads the index (one request, remembered for CACHE_SECONDS) for the days that no longer have detail.
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -38,8 +39,15 @@ INDEX_DAYS = 400  # the index keeps this many days of summaries
 PRUNE_CHUNK = 20_000
 
 # How much of each list a summary keeps: a day file keeps more than the index (which the admin page loads).
-DAY_TOP = {"pages": 30, "sources": 15, "papers": 50}
-INDEX_TOP = {"pages": 15, "sources": 10, "papers": 25}
+DAY_TOP = {"pages": 30, "sources": 15}
+INDEX_TOP = {"pages": 15, "sources": 10}
+
+DOWNLOAD_EVENT_TYPES = ("download", "download_attempt", "download_click", "download_success", "login_required")
+DOWNLOAD_PAGE = r"^/papers/[^/]+/download/?$"
+
+
+def is_download_activity(kind: str, path: str | None = None) -> bool:
+    return kind in DOWNLOAD_EVENT_TYPES or bool(path and re.fullmatch(DOWNLOAD_PAGE, path))
 
 
 class ArchiveUnavailable(Exception):
@@ -96,27 +104,24 @@ async def summarize_day(session: AsyncSession, day: date) -> dict:
     """Everything the admin pages show about one complete UTC day, small enough to keep forever."""
     p = {"a": start_of(day), "b": start_of(day + timedelta(days=1))}
     where = "created_at >= :a and created_at < :b"
+    event_params = {**p, "download_types": list(DOWNLOAD_EVENT_TYPES), "download_page": DOWNLOAD_PAGE}
+    event_where = where + " and type != all(:download_types) and coalesce(path, '') !~ :download_page"
 
     async def rows(sql: str):
-        return (await session.execute(text(sql), p)).all()
+        return (await session.execute(text(sql), event_params)).all()
 
-    totals = {r[0]: r[1] for r in await rows(f"select type, count(*) from events where {where} group by 1")}
-    sessions = (await session.execute(text(f"select count(distinct session_id) from events where {where}"), p)).scalar_one()
+    totals = {r[0]: r[1] for r in await rows(f"select type, count(*) from events where {event_where} group by 1")}
+    sessions = (await session.execute(
+        text(f"select count(distinct session_id) from events where {event_where}"), event_params,
+    )).scalar_one()
     searches = (await session.execute(text(f"select count(*) from search_logs where {where}"), p)).scalar_one()
     pages = await rows(
-        f"select path, count(*) n from events where {where} and type = 'page_view' and path is not null "
+        f"select path, count(*) n from events where {event_where} and type = 'page_view' and path is not null "
         f"group by 1 order by n desc limit {DAY_TOP['pages']}"
     )
     sources = await rows(
-        f"select meta->>'src', count(*) n from events where {where} and type = 'page_view' and meta->>'src' is not null "
+        f"select meta->>'src', count(*) n from events where {event_where} and type = 'page_view' and meta->>'src' is not null "
         f"group by 1 order by n desc limit {DAY_TOP['sources']}"
-    )
-    papers = await rows(
-        f"""select p.slug, count(*) filter (where e.type = 'download_success') d,
-                   count(*) filter (where e.type = 'resource_view'), count(*) filter (where e.type = 'download_attempt')
-            from events e join papers p on p.id = e.paper_id
-            where e.created_at >= :a and e.created_at < :b group by p.slug
-            having count(*) filter (where e.type = 'download_success') > 0 order by d desc limit {DAY_TOP['papers']}"""
     )
     return {
         "day": day.isoformat(),
@@ -125,7 +130,6 @@ async def summarize_day(session: AsyncSession, day: date) -> dict:
         "sessions": int(sessions),
         "pages": [[r[0], int(r[1])] for r in pages],
         "sources": [[r[0], int(r[1])] for r in sources],
-        "papers": [[r[0], int(r[1]), int(r[2]), int(r[3])] for r in papers],
     }
 
 
@@ -221,7 +225,6 @@ class Archive:
     daily: list[dict] = field(default_factory=list)  # {"day", "type", "n"}
     pages: Counter = field(default_factory=Counter)
     sources: Counter = field(default_factory=Counter)
-    papers: dict[str, list[int]] = field(default_factory=dict)  # slug -> [downloads, views, attempts]
     days: int = 0
     missing: list[str] = field(default_factory=list)
     updated: str | None = None
@@ -248,18 +251,15 @@ async def read_archive(first: date, until: date) -> Archive:
         else:
             arc.days += 1
             for t, n in s["t"].items():
+                if is_download_activity(t):
+                    continue
                 arc.totals[t] += n
                 arc.daily.append({"day": s["day"], "type": t, "n": n})
             arc.totals["search"] += s["searches"]
             arc.daily.append({"day": s["day"], "type": "search", "n": s["searches"]})
             arc.sessions += s["sessions"]
-            arc.pages.update(dict(s["pages"]))
+            arc.pages.update({path: count for path, count in s["pages"] if not is_download_activity("page_view", path)})
             arc.sources.update(dict(s["sources"]))
-            for slug, d, v, a in s["papers"]:
-                cur = arc.papers.setdefault(slug, [0, 0, 0])
-                cur[0] += d
-                cur[1] += v
-                cur[2] += a
         day += timedelta(days=1)
     return arc
 

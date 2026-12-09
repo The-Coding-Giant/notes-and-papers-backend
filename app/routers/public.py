@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -21,7 +21,6 @@ from app.core.ratelimit import rate_limit
 from app.core.security import TokenUser
 from app.db.models import (
     Course,
-    Event,
     Exam,
     File,
     Note,
@@ -331,7 +330,7 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
             published_papers(
                 *SUMMARY_COLUMNS,
                 Paper.id, Paper.subject_id, Paper.term_id, Paper.meta_title, Paper.meta_description, Paper.meta_keywords,
-                Paper.content_text, Paper.rights_status, Paper.download_count, Paper.view_count,
+                Paper.content_text, Paper.rights_status, Paper.view_count,
                 Paper.published_at, File.pages.label("pages"), File.size_bytes.label("size_bytes"),
             ).where(Paper.slug == slug)
         )
@@ -367,7 +366,7 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
         meta_title=m["meta_title"], meta_description=m["meta_description"], meta_keywords=m["meta_keywords"] or [],
         pdf_pages=m["pages"], pdf_size_bytes=m["size_bytes"], file_available=m["size_bytes"] is not None,
         content_excerpt=_excerpt(m["content_text"]), rights_status=m["rights_status"].value,
-        pages=m["pages"], download_count=m["download_count"], view_count=m["view_count"],
+        pages=m["pages"], view_count=m["view_count"],
         published_at=m["published_at"],
         related=[to_summary(r) for r in related], other_years=[to_summary(r) for r in other_years],
         article=article_row.content if article_row else None,
@@ -397,7 +396,6 @@ async def download_policy_(response: Response):
 async def download_paper(
     slug: str,
     request: Request,
-    background: BackgroundTasks,
     inline: bool = False,
     session: AsyncSession = Depends(get_session),
     user: TokenUser | None = Depends(get_token_user),
@@ -423,23 +421,23 @@ async def download_paper(
     now = time.monotonic()
     found = _file_lookup.get(slug)
     if found and now - found[0] < FILE_LOOKUP_SECONDS:
-        _, paper_id, paper_slug, file = found
+        _, paper_slug, file = found
     else:
         # Paper and its file in one query: every extra round trip to the database costs time the visitor waits.
         row = (
             await session.execute(
-                select(Paper.id, Paper.slug, File.id, File.r2_key, File.needs_covers, File.backup_telegram_file_id, File.sha256, File.in_new_bucket, File.in_third_bucket)
+                select(Paper.slug, File.id, File.r2_key, File.needs_covers, File.backup_telegram_file_id, File.sha256, File.in_new_bucket, File.in_third_bucket)
                 .select_from(Paper).outerjoin(File, File.id == Paper.file_id)
                 .where(Paper.slug == slug, PUBLISHED)
             )
         ).first()
         if row is None:
             raise ApiError(404, "Paper not found")
-        paper_id, paper_slug = row[0], row[1]
-        file = _StoredFile(row[2], row[3], bool(row[4]), row[5], row[6], bool(row[7]), bool(row[8])) if row[2] is not None else None
+        paper_slug = row[0]
+        file = _StoredFile(row[1], row[2], bool(row[3]), row[4], row[5], bool(row[6]), bool(row[7])) if row[1] is not None else None
         if len(_file_lookup) > 5000:
             _file_lookup.clear()
-        _file_lookup[slug] = (now, paper_id, paper_slug, file)
+        _file_lookup[slug] = (now, paper_slug, file)
 
     # The lookup is done: give the database connection back now. The session otherwise stays checked out until the whole
     # PDF has been sent to the visitor's phone, and a few dozen slow downloads would use up every connection.
@@ -453,8 +451,6 @@ async def download_paper(
         file, filename=f"{paper_slug}.pdf", inline=inline, allow_backup=not inline,
         ttl=300 if inline else get_settings().download_url_ttl_seconds,
     )
-    if not inline:  # in-page preview is a view, not a download; counted after the file is on its way
-        background.add_task(_record_download, paper_id, slug)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -473,20 +469,8 @@ class _StoredFile:
 
 
 FILE_LOOKUP_SECONDS = 30
-_file_lookup: dict[str, tuple[float, object, str, _StoredFile | None]] = {}
+_file_lookup: dict[str, tuple[float, str, _StoredFile | None]] = {}
 on_file_changed(_file_lookup.clear)  # a replaced file must not be served from a stale lookup
-
-
-async def _record_download(paper_id, slug: str) -> None:
-    """Counts a download. Nothing about who downloaded it is stored: a visitor's own list of downloaded papers lives in
-    their browser, not in our database."""
-    try:
-        async with get_session_factory()() as session:
-            session.add(Event(type="download_success", paper_id=paper_id, path=f"/papers/{slug}"))
-            await session.execute(update(Paper).where(Paper.id == paper_id).values(download_count=Paper.download_count + 1))
-            await session.commit()
-    except Exception:  # noqa: BLE001 - a lost counter must never fail a download
-        log.warning("could not record the download of %s", slug, exc_info=True)
 
 
 # ---------------------------------------------------------------------------------------- catalog & notes

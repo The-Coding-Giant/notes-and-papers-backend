@@ -227,7 +227,6 @@ class Paper(Base):
     meta_description: Mapped[str | None] = mapped_column(Text)
     meta_keywords: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
     source_hash: Mapped[str | None] = mapped_column(Text)
-    download_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     view_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Added beyond the spec's column list: stage 3 "flag, never delete".
@@ -378,15 +377,6 @@ class Bookmark(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     paper_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("papers.id"), primary_key=True)
     created_at: Mapped[datetime] = _now()
-
-
-class Download(Base):
-    __tablename__ = "downloads"
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
-    paper_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("papers.id"))
-    created_at: Mapped[datetime] = _now()
-    ip_hash: Mapped[str | None] = mapped_column(Text)
 
 
 class SearchLog(Base):

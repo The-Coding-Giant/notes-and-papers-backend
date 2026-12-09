@@ -22,7 +22,6 @@ class Target:
     papers: int
     year_min: int | None
     year_max: int | None
-    downloads: int
     parts: list[tuple[str, int]] = field(default_factory=list)  # ("Semester 1", 40) for a course
 
     @property
@@ -38,7 +37,7 @@ async def course_targets(session: AsyncSession) -> list[Target]:
     base = get_settings().site_url
     rows = (await session.execute(
         select(University.name, University.slug, Course.id, Course.name, Course.slug,
-               func.count(Paper.id), func.min(Paper.year), func.max(Paper.year), func.coalesce(func.sum(Paper.download_count), 0))
+               func.count(Paper.id), func.min(Paper.year), func.max(Paper.year))
         .join(Course, Course.university_id == University.id).join(Paper, Paper.course_id == Course.id)
         .where(visible_papers()).group_by(University.name, University.slug, Course.id, Course.name, Course.slug)
     )).all()
@@ -50,16 +49,15 @@ async def course_targets(session: AsyncSession) -> list[Target]:
     )).all():
         parts.setdefault(cid, []).append((_term_label(kind.value if hasattr(kind, "value") else str(kind), number), n))
     return [
-        Target("course", cname, uname, f"{base}/universities/{uslug}/{cslug}", n, ymin, ymax, int(dl), parts.get(cid, []))
-        for uname, uslug, cid, cname, cslug, n, ymin, ymax, dl in rows if n >= 8
+        Target("course", cname, uname, f"{base}/universities/{uslug}/{cslug}", n, ymin, ymax, parts.get(cid, []))
+        for uname, uslug, cid, cname, cslug, n, ymin, ymax in rows if n >= 8
     ]
 
 
 async def exam_targets(session: AsyncSession) -> list[Target]:
     base = get_settings().site_url
     rows = (await session.execute(
-        select(Exam.id, Exam.name, Exam.slug, func.count(Paper.id), func.min(Paper.year), func.max(Paper.year),
-               func.coalesce(func.sum(Paper.download_count), 0))
+        select(Exam.id, Exam.name, Exam.slug, func.count(Paper.id), func.min(Paper.year), func.max(Paper.year))
         .join(Paper, Paper.exam_id == Exam.id).where(visible_papers()).group_by(Exam.id, Exam.name, Exam.slug)
     )).all()
     parts: dict = {}
@@ -70,6 +68,6 @@ async def exam_targets(session: AsyncSession) -> list[Target]:
     )).all():
         parts.setdefault(eid, []).append((section, n))
     return [
-        Target("exam", name, "", f"{base}/exams/{slug}", n, ymin, ymax, int(dl), parts.get(eid, []))
-        for eid, name, slug, n, ymin, ymax, dl in rows if n >= 8
+        Target("exam", name, "", f"{base}/exams/{slug}", n, ymin, ymax, parts.get(eid, []))
+        for eid, name, slug, n, ymin, ymax in rows if n >= 8
     ]

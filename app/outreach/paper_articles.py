@@ -86,7 +86,7 @@ async def run(session: AsyncSession, *, top: int = 300, apply: bool = False, log
         .join(File, Paper.file_id == File.id).outerjoin(Exam, Paper.exam_id == Exam.id)
         .outerjoin(PaperContent, PaperContent.paper_id == Paper.id)
         .where(Paper.status == PaperStatus.published, PaperContent.paper_id.is_(None), File.pages.is_not(None))
-        .order_by(Paper.view_count.desc(), Paper.download_count.desc())
+        .order_by(Paper.view_count.desc(), Paper.id)
         .limit(top)
     )).all()
     out = {"selected": len(rows), "written": 0, "skipped": 0, "failed": 0}

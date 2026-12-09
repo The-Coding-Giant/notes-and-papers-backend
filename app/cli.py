@@ -407,7 +407,7 @@ async def cmd_storage_clean(args) -> int:
 
 
 async def cmd_promote_covers(args) -> int:
-    """Build the finished PDF of the most downloaded papers in advance (see app/ingest/promote.py)."""
+    """Build the finished PDF of the most viewed papers in advance (see app/ingest/promote.py)."""
     from app.ingest.promote import promote_top
 
     async with db.get_session_factory()() as s:
@@ -418,7 +418,7 @@ async def cmd_promote_covers(args) -> int:
 
 
 async def cmd_new_bucket_sync(args) -> int:
-    """Keep the finished PDFs of the most downloaded papers in the new bucket (see app/ingest/new_bucket.py)."""
+    """Keep the finished PDFs of the most viewed papers in the new bucket (see app/ingest/new_bucket.py)."""
     from app.ingest.new_bucket import sync_new_bucket
 
     async with db.get_session_factory()() as s:
@@ -553,11 +553,11 @@ def main(argv: list[str] | None = None) -> int:
     oc.add_argument("--exam", help="only papers of this exam slug, e.g. uni-rajasthanboard")
     oc.add_argument("--dry-run", action="store_true", help="show what would be saved, change nothing")
     oc.add_argument("--retry-skipped", action="store_true", help="try again the papers that gave no readable text before")
-    pc = sub.add_parser("promote-covers", help="build the finished PDF (with covers) of the most downloaded papers in advance")
-    pc.add_argument("--top", type=int, default=100, help="how many of the most downloaded papers (default 100)")
+    pc = sub.add_parser("promote-covers", help="build the finished PDF (with covers) of the most viewed papers in advance")
+    pc.add_argument("--top", type=int, default=100, help="how many of the most viewed papers (default 100)")
     pc.add_argument("--apply", action="store_true", help="really replace the stored files (without it nothing is changed)")
-    nb = sub.add_parser("new-bucket-sync", help="keep the finished PDFs of the most downloaded papers in the new Backblaze bucket")
-    nb.add_argument("--top", type=int, default=100, help="how many of the most downloaded papers in total (default 100; later 500)")
+    nb = sub.add_parser("new-bucket-sync", help="keep the finished PDFs of the most viewed papers in the new Backblaze bucket")
+    nb.add_argument("--top", type=int, default=100, help="how many of the most viewed papers in total (default 100; later 500)")
     nb.add_argument("--apply", action="store_true", help="really upload and mark them (without it nothing is changed)")
     nb.add_argument("--bucket", choices=("new", "third", "both"), default="new", help="which extra bucket(s) to fill (default: new)")
     nb.add_argument("--only-new", action="store_true", help="select only papers not yet in either bucket 2 or bucket 3")

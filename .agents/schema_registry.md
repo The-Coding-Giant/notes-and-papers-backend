@@ -134,7 +134,7 @@ Core repository of question papers, solutions, and syllabi.
 - `meta_description` (Text, nullable)
 - `meta_keywords` (ARRAY(Text), default `'{}'`)
 - `source_hash` (Text, nullable)
-- `download_count` (Integer, default `0`)
+- `download_count` (Integer, default `0`) ? legacy column cleared by migration `0013`. The application does not read or update it.
 - `view_count` (Integer, default `0`)
 - `published_at` (TIMESTAMPTZ, nullable)
 - `missing_from_source` (Boolean, default `false`) — **Safety directive:** Flagged true if absent during a crawl, never hard-deleted.
@@ -161,7 +161,7 @@ Many-to-many cross-listings (e.g. a shared mathematics paper belonging to both B
 ### `events`
 Client telemetry and event log.
 - `id` (BigInteger, PK, autoincrement)
-- `type` (Text, NOT NULL: `page_view`, `search`, `download_click`)
+- `type` (Text, NOT NULL, e.g. `page_view`, `search`, `resource_view`). Migration `0013` removes download-related events and download page views.
 - `path` (Text, nullable)
 - `paper_id` (UUID, nullable)
 - `user_id` (UUID, nullable)
@@ -193,7 +193,7 @@ User saved papers.
 - `created_at` (TIMESTAMPTZ, default `now()`)
 
 ### `downloads`
-Individual download events.
+Legacy schema retained for compatibility. Migration `0013` clears this table, and the application no longer writes to it.
 - `id` (BigInteger, PK, autoincrement)
 - `user_id` (UUID, nullable)
 - `paper_id` (UUID, FK -> `papers.id`)

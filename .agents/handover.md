@@ -1,3 +1,10 @@
+# Handover (2026-12-09, browser download history)
+
+- Paper download history stays in the frontend's browser storage. The API sends the PDF or signed link without writing download history, per-paper download counts, or download analytics. Existing hourly limits and the guest cookie still control access.
+- Cached clients can send older download events, but the API skips those events and paper download page views, including in mixed batches. Reports and new rollups omit download metrics. Existing Backblaze summaries remain in storage and are excluded from download reporting.
+- Migration `0013` clears the legacy downloads table, download events and download page views, and sets legacy paper counters to zero. Database tables, columns, paper files, and bookmarks remain in place. The data cannot be restored by Alembic downgrade.
+- Production rollout: start the updated API and workers with automatic migrations disabled for the cutover, then apply `0013` after the previous instances have stopped writing. Verify the downloads table is empty, matching events are absent, and counters are zero. Older API response shapes retain empty or zero legacy download fields.
+
 # Handover (2026-11-28, database size / analytics summaries)
 
 - **Why:** Supabase free = 500 MB. `events` grew ~15-20 MB/day (390k rows in 5 weeks) and `papers` holds ~190 MB of search data (`search_vector` 72 MB, `content_text` 44 MB, GIN index 45 MB).

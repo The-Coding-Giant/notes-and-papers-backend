@@ -92,9 +92,32 @@ class SearchBackend(Protocol):
     async def suggest(self, session: AsyncSession, q: str, limit: int = 6) -> list[str]: ...
 
 
+def _typo_pattern(token: str) -> str | None:
+    """Match a whole word with an inserted, missing, replaced, or swapped letter."""
+    if not token.isalpha() or not 3 <= len(token) <= 24:
+        return None
+    variants = []
+    for i in range(len(token)):
+        before, after = token[:i], token[i + 1 :]
+        variants.append(f"{before}[a-z]{after}")
+        variants.append(f"{before}[a-z]{token[i:]}")
+        if len(token) > 3:
+            variants.append(before + after)
+        if after:
+            variants.append(before + after[0] + token[i] + after[1:])
+    variants.append(f"{token}[a-z]")
+    return rf"(^|[^a-z0-9])(?:{'|'.join(variants)})($|[^a-z0-9])"
+
+
 def _term_clause(token: str, *, fuzzy: bool = False):
     tsq = func.to_tsquery("simple", f"{token}:*")
     published = visible_papers()
+    pattern = _typo_pattern(token) if fuzzy else None
+
+    def matches(column):
+        exact = column.ilike(f"%{token}%")
+        return or_(exact, column.regexp_match(pattern, flags="i")) if pattern else exact
+
     # Combining FTS + joined ILIKEs with top-level OR defeats GIN indexes and forces a TOAST seq scan across papers.
     # Unioning indexed Paper.id subqueries lets Postgres use papers_fts, subjects_name_trgm, and papers_section_trgm.
     branches = [
@@ -102,19 +125,24 @@ def _term_clause(token: str, *, fuzzy: bool = False):
         select(Paper.id)
         .select_from(Paper)
         .join(Course, Paper.course_id == Course.id)
-        .where(published, or_(Course.name.ilike(f"%{token}%"), Course.aliases.any(token))),
+        .where(published, or_(matches(Course.name), Course.aliases.any(token))),
         select(Paper.id)
         .select_from(Paper)
         .join(Subject, Paper.subject_id == Subject.id)
-        .where(published, Subject.name.ilike(f"%{token}%")),
+        .where(published, matches(Subject.name)),
         select(Paper.id)
         .select_from(Paper)
         .join(Exam, Paper.exam_id == Exam.id)
-        .where(published, Exam.name.ilike(f"%{token}%")),
-        select(Paper.id).where(published, Paper.section.ilike(f"%{token}%")),
+        .where(published, matches(Exam.name)),
+        select(Paper.id).where(published, matches(Paper.section)),
     ]
-    if fuzzy and len(token) >= 5:  # typo fallback only when fast indexed match returns zero hits
-        branches.append(select(Paper.id).where(published, func.word_similarity(token, Paper.title) > 0.4))
+    title_matches = []
+    if pattern:
+        title_matches.append(Paper.title.regexp_match(pattern, flags="i"))
+    if fuzzy and len(token) >= 5:
+        title_matches.append(func.word_similarity(token, Paper.title) > 0.4)
+    if title_matches:
+        branches.append(select(Paper.id).where(published, or_(*title_matches)))
     return Paper.id.in_(union(*branches))
 
 
@@ -413,7 +441,7 @@ class PostgresSearch:
         items, total, facets = await self._run_cte_search(session, f, page, size, with_facets=with_facets, fuzzy=False)
         if total == 0:
             pq = parse_query(f.q)
-            if any(len(t) >= 5 for t in pq.terms):
+            if any(len(t) >= 5 or _typo_pattern(t) for t in pq.terms):
                 items, total, facets = await self._run_cte_search(
                     session, f, page, size, with_facets=with_facets, fuzzy=True
                 )
@@ -507,7 +535,29 @@ class PostgresSearch:
                     exam_ranked.append((0 if name_lower.startswith(q_norm) else 1, name))
             exam_ranked.sort(key=lambda r: (r[0], r[1]))
             out.extend(name for _, name in exam_ranked[: limit - len(out)])
-        return out
+        if out:
+            return out
+
+        patterns = [re.compile(pattern) if (pattern := _typo_pattern(token)) else None for token in tokens]
+        if not any(patterns):
+            return []
+
+        candidates = [(text, lower) for text, lower, _, _ in subjects]
+        candidates.extend(exams)
+        fuzzy_ranked: list[tuple[int, int, str]] = []
+        for text, lower in candidates:
+            typos = 0
+            for token, pattern in zip(tokens, patterns, strict=True):
+                if token in lower:
+                    continue
+                if not pattern or not pattern.search(lower):
+                    break
+                typos += 1
+            else:
+                fuzzy_ranked.append((typos, len(text), text))
+
+        fuzzy_ranked.sort()
+        return list(dict.fromkeys(text for _, _, text in fuzzy_ranked))[:limit]
 
 
 _backend: PostgresSearch = PostgresSearch()

@@ -1,3 +1,8 @@
+# Handover (2026-12-11, fuzzy search)
+
+- Search tries the existing exact and prefix matching first. The fallback checks paper titles and catalogue fields for common one-letter typos, including swapped letters in abbreviations. Autocomplete uses the same typo matching when exact suggestions are empty.
+- Verified exact results, typo matches, suggestions, filters, and facets against local PostgreSQL fixtures.
+
 # Handover (2026-12-09, browser download history)
 
 - Paper download history stays in the frontend's browser storage. The API sends the PDF or signed link without writing download history, per-paper download counts, or download analytics. Existing hourly limits and the guest cookie still control access.

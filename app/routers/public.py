@@ -389,7 +389,8 @@ async def download_policy_(response: Response):
     """How many papers a visitor without an account may download (the website reads this to count them)."""
     response.headers["Cache-Control"] = "public, max-age=30"
     p = await download_policy.get()
-    return {"free_count": p["free_count"] if p["free_enabled"] else 0}
+    guest_allowed = p["free_enabled"] and not (p["login_on_storage_error"] and storage_limit_reached())
+    return {"free_count": p["free_count"] if guest_allowed else 0}
 
 
 @router.get("/papers/{slug}/download", dependencies=[Depends(rate_limit("download", 30, 60))])
@@ -710,7 +711,7 @@ async def search(
 
     f = SearchFilters(q=q, course=course, exam=exam, term=term, subject=subject, year=year, kind=kind, sort="relevance")
     items, total, facets = await backend.search(session, f, page, size)
-    suggestions = await backend.suggest(session, q) if q.strip() else []
+    suggestions = await backend.suggest(session, q) if q.strip() and total == 0 else []
     if (q.strip() or course or exam or year or kind) and page == 1 and size > 1:
         filters_meta = {
             k: v for k, v in dict(course=course, exam=exam, term=term, subject=subject, year=year, kind=kind).items() if v

@@ -11,6 +11,7 @@ import asyncio
 import json
 import re
 import time
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -29,6 +30,14 @@ STOP_WORDS = {
 }
 _ORD = {"1st": 1, "first": 1, "2nd": 2, "second": 2, "3rd": 3, "third": 3, "4th": 4, "fourth": 4}
 _YEAR = re.compile(r"^(19|20)\d{2}$")
+_TOKENS = re.compile(r"[^\W_\u0900-\u097f]+|[\u0900-\u097f]+")
+_ALIASES = {
+    "math": "mathematics", "maths": "mathematics", "ganit": "mathematics", "गणित": "mathematics",
+    "कक्षा": "class", "आरबीएसई": "rbse", "सीबीएसई": "cbse",
+    "विज्ञान": "science", "अंग्रेजी": "english", "अंग्रेज़ी": "english", "हिंदी": "hindi", "हिन्दी": "hindi",
+    "प्रश्न": "question", "पत्र": "paper", "पेपर": "paper", "uspc": "upsc",
+}
+_EXAMS = {"rbse": "uni-rajasthanboard", "cbse": "cbse", "upsc": "upsc"}
 
 SEARCH_CACHE_TTL = 120.0
 SEARCH_CACHE_MAX = 400
@@ -44,15 +53,28 @@ class ParsedQuery:
     academic_year: int | None = None
     part: int | None = None
     semester: int | None = None
+    school_class: int | None = None
+    exam: str | None = None
 
 
 def parse_query(q: str) -> ParsedQuery:
     pq = ParsedQuery(raw=q.strip())
-    tokens = re.findall(r"[a-z0-9]+", q.lower())
+    normalized = unicodedata.normalize("NFKC", q).lower()
+    normalized = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in normalized)
+    tokens = [_ALIASES.get(t, t) for t in _TOKENS.findall(normalized)]
     i = 0
     while i < len(tokens):
         t = tokens[i]
         nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        grade = re.fullmatch(r"(1[0-2]|[1-9])(?:st|nd|rd|th)?", nxt or "")
+        if t == "class" and grade:
+            pq.school_class = int(grade[1])
+            i += 2
+            continue
+        if t in _EXAMS and (pq.exam is None or pq.exam == _EXAMS[t]):
+            pq.exam = _EXAMS[t]
+            i += 1
+            continue
         if nxt == "year" and (t in _ORD or re.fullmatch(r"[1-9](st|nd|rd|th)", t)):
             pq.academic_year = _ORD.get(t) or int(t[0])
             i += 2
@@ -66,7 +88,7 @@ def parse_query(q: str) -> ParsedQuery:
             continue
         if _YEAR.match(t):
             pq.year = int(t)
-        elif t not in STOP_WORDS and len(t) > 1:
+        elif t not in STOP_WORDS and (len(t) > 1 or (t == "c" and "programming" in tokens)):
             pq.terms.append(t)
         i += 1
     return pq
@@ -94,7 +116,7 @@ class SearchBackend(Protocol):
 
 def _typo_pattern(token: str) -> str | None:
     """Match a whole word with an inserted, missing, replaced, or swapped letter."""
-    if not token.isalpha() or not 3 <= len(token) <= 24:
+    if not token.isascii() or not token.isalpha() or not 3 <= len(token) <= 24:
         return None
     variants = []
     for i in range(len(token)):
@@ -110,11 +132,15 @@ def _typo_pattern(token: str) -> str | None:
 
 
 def _term_clause(token: str, *, fuzzy: bool = False):
-    tsq = func.to_tsquery("simple", f"{token}:*")
+    tsq = func.to_tsquery("simple", f"{token}:*") if token.isascii() and len(token) > 1 else func.plainto_tsquery("simple", token)
     published = visible_papers()
     pattern = _typo_pattern(token) if fuzzy else None
 
     def matches(column):
+        if token == "c":
+            return column.regexp_match(r"(^|[^a-z0-9])c($|[^a-z0-9])", flags="i")
+        if token == "mathematics":
+            return or_(column.ilike("%mathematics%"), column.regexp_match(r"(^|[^a-z0-9])maths?($|[^a-z0-9])", flags="i"))
         exact = column.ilike(f"%{token}%")
         return or_(exact, column.regexp_match(pattern, flags="i")) if pattern else exact
 
@@ -137,9 +163,11 @@ def _term_clause(token: str, *, fuzzy: bool = False):
         select(Paper.id).where(published, matches(Paper.section)),
     ]
     title_matches = []
-    if pattern:
+    if token in {"mathematics", "c"}:
+        title_matches.append(matches(Paper.title))
+    elif pattern:
         title_matches.append(Paper.title.regexp_match(pattern, flags="i"))
-    if fuzzy and len(token) >= 5:
+    if fuzzy and len(token) >= 5 and token.isascii() and token != "mathematics":
         title_matches.append(func.word_similarity(token, Paper.title) > 0.4)
     if title_matches:
         branches.append(select(Paper.id).where(published, or_(*title_matches)))
@@ -210,6 +238,11 @@ class PostgresSearch:
         where: list = []
         for t in pq.terms:
             where.append(_term_clause(t, fuzzy=fuzzy))
+        if pq.exam:
+            where.append(Exam.slug == pq.exam)
+        if pq.school_class:
+            grade = rf"(^|[^a-z0-9])class[ -]+0?{pq.school_class}(st|nd|rd|th)?($|[^a-z0-9])"
+            where.append(or_(Paper.section.regexp_match(grade, flags="i"), Paper.title.regexp_match(grade, flags="i")))
         year = f.year or pq.year
         if year:
             where.append(Paper.year == year)
@@ -441,7 +474,7 @@ class PostgresSearch:
         items, total, facets = await self._run_cte_search(session, f, page, size, with_facets=with_facets, fuzzy=False)
         if total == 0:
             pq = parse_query(f.q)
-            if any(len(t) >= 5 or _typo_pattern(t) for t in pq.terms):
+            if any(t.isascii() and t != "mathematics" and (len(t) >= 5 or _typo_pattern(t)) for t in pq.terms):
                 items, total, facets = await self._run_cte_search(
                     session, f, page, size, with_facets=with_facets, fuzzy=True
                 )

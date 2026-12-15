@@ -1,3 +1,8 @@
+# Handover (2026-12-15, mobile search and downloads)
+
+- Paper search accepts Hindi subject aliases and normalizes known abbreviations. Recognized board and class terms become catalogue filters.
+- The public download policy reports zero guest downloads when the storage-error rule requires login.
+
 # Handover (2026-12-11, fuzzy search)
 
 - Search tries the existing exact and prefix matching first. The fallback checks paper titles and catalogue fields for common one-letter typos, including swapped letters in abbreviations. Autocomplete uses the same typo matching when exact suggestions are empty.
@@ -132,4 +137,5 @@ node -e "fetch('https://notes-and-papers-backend.onrender.com/api/v1/contact', {
 - User clarified Search Console setup was **none**. Live backend reports unset; both named GitHub secrets absent. All 14,859 URLs remain unknown; never fabricate index results. Latest daily-sync jobs fail before steps; root cause unavailable with current API permissions.
 - Added admin-only tracked-URL `/seo/inspect` with Google verdict mapping, failure preservation, audit, 30/min/IP limit. Frontend per-row Check index disabled until configured; Render env names exposed. Code/UI not deployed or committed.
 - Verification: isolated PostgreSQL repair preview/apply/idempotence/custom metadata and API auth/verdict/error/audit checks passed (Google fixtures only); live read-back confirms nine warnings and nine follow-up audit rows. Ruff, frontend changed-file ESLint and TypeScript passed. Temporary scripts are removed; preserve report artifacts. Prior chat/admin-crash/activity-ranking changes remain in the worktrees.
+
 

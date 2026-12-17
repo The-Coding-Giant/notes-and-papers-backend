@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import String, case, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -347,15 +347,25 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
         exam_id = (await session.execute(select(Paper.exam_id, Paper.section).where(Paper.id == m["id"]))).one()
         same = (Paper.exam_id == exam_id[0]) & (Paper.section == exam_id[1])
         near = (Paper.exam_id == exam_id[0]) & (Paper.section != exam_id[1])
+    # Links between papers are spread over the whole catalogue, so every page gets crawled and none is a dead end:
+    # "other years" are the papers nearest in year to this one (not always the newest 12), and "related" papers are a
+    # stable, per-paper mix (the same paper always shows the same ones) instead of the same newest 6 on every page.
+    year_gap = func.abs(Paper.year - m["year"]) if m["year"] is not None else literal(0)
     other_years = (
         await session.execute(
-            published_papers().where(same, Paper.id != m["id"]).order_by(Paper.year.desc().nulls_last()).limit(12)
+            published_papers()
+            .where(same, Paper.id != m["id"])
+            .order_by(year_gap.asc().nulls_last(), Paper.year.desc().nulls_last(), Paper.id)
+            .limit(12)
         )
     ).all()
+    # school board papers: prefer the same class (the slug carries "class-9" and so on)
+    cls = re.search(r"class-(\d+)-", m["slug"])
+    same_class = case((Paper.slug.like(f"%class-{cls.group(1)}-%"), 0), else_=1) if cls else literal(0)
     related_q = (
         published_papers()
         .where(near, Paper.id != m["id"])
-        .order_by(Paper.year.desc().nulls_last(), Paper.published_at.desc().nulls_last())
+        .order_by(same_class, func.md5(func.concat(cast(Paper.id, String), str(m["id"]))))
         .limit(6)
     )
     related = (await session.execute(related_q)).all()

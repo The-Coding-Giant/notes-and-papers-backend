@@ -63,6 +63,8 @@ class PaperDetail(PaperSummary):
     related: list[PaperSummary]
     other_years: list[PaperSummary]
     article: dict | None = None  # the written overview (about, pattern, topics, tips, faqs), when one exists
+    source_site: str | None = None  # where the paper was first published, e.g. "www.rtuonline.com"
+    source_url: str | None = None  # that site's home page
 
 
 class TermSummary(BaseModel):

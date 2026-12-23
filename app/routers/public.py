@@ -31,6 +31,7 @@ from app.db.models import (
     Report,
     SearchLog,
     SlugRedirect,
+    Source,
     Subject,
     Term,
     University,
@@ -370,6 +371,13 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
     )
     related = (await session.execute(related_q)).all()
     article_row = await session.get(PaperContent, m["id"])
+    # Where the paper was originally published (the site's name and home page only, never the file's own address).
+    src = (
+        await session.execute(
+            select(Source.name, Source.base_url).join(Paper, Paper.source_id == Source.id).where(Paper.id == m["id"])
+        )
+    ).first()
+    source_site = src[1].replace("https://", "").replace("http://", "").strip("/") if src and src[1] else None
 
     return S.PaperDetail(
         **base.model_dump(),
@@ -380,6 +388,7 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
         published_at=m["published_at"],
         related=[to_summary(r) for r in related], other_years=[to_summary(r) for r in other_years],
         article=article_row.content if article_row else None,
+        source_site=source_site, source_url=src[1] if src else None,
     )
 
 

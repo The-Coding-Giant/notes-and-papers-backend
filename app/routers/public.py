@@ -889,6 +889,18 @@ async def get_exam(slug: str, session: AsyncSession = Depends(get_session)):
     )
 
 
+@router.get("/updates")
+async def get_exam_updates(response: Response):
+    """Recent exam headlines (timetables, results, notices) for the Updates page, grouped by topic."""
+    from app.services import updates
+
+    out = []
+    for key, (label, _, _) in updates.TOPICS.items():
+        out.append({"key": key, "label": label, "items": await updates.get_updates(key)})
+    response.headers["Cache-Control"] = "public, s-maxage=1800, stale-while-revalidate=3600"
+    return {"topics": out}
+
+
 @router.get("/stats")
 async def stats(session: AsyncSession = Depends(get_session)):
     """Site-wide totals for the home page. Distinct papers, so cross-listed papers count once."""

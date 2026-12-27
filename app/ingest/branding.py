@@ -357,6 +357,7 @@ async def brand_papers(
         "total": len(rows), "branded": counts.get("branded", 0), "dry_run": counts.get("dry_run", 0),
         "failed": counts.get("failed", 0), "seconds": round(time.monotonic() - started, 1),
         "storage": get_storage().kind,
+        "branded_slugs": [o.slug for o in outcomes if o.status == "branded"],
         "failures": [{"slug": o.slug, "error": o.error} for o in outcomes if o.status == "failed"],
         "no_watermark_found": [o.slug for o in outcomes if o.info.get("watermarks_replaced") == 0],
         "with_warnings": [{"slug": o.slug, "warnings": o.info["warnings"]} for o in outcomes if o.info.get("warnings")],

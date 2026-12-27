@@ -495,6 +495,19 @@ async def cmd_paper_articles(args) -> int:
     return 0
 
 
+async def cmd_page_intros(args) -> int:
+    """Write short introductions for the exam, course, semester and subject pages (see app/outreach/page_intros.py)."""
+    from pathlib import Path
+
+    from app.outreach import page_intros
+
+    async with db.get_session_factory()() as s:
+        result = await page_intros.run(s, kind=args.kind, top=args.top, out_dir=Path(args.out), apply=args.apply)
+    for k, v in result.items():
+        print(f"{k}: {v}")
+    return 0
+
+
 async def cmd_seed(_) -> int:
     async with db.get_session_factory()() as s:
         print(await seed(s))
@@ -578,6 +591,11 @@ def main(argv: list[str] | None = None) -> int:
     pa = sub.add_parser("paper-articles", help="write the overview shown on the most visited paper pages")
     pa.add_argument("--top", type=int, default=300, help="how many of the most visited papers without an overview (default 300)")
     pa.add_argument("--apply", action="store_true", help="really save them (without it nothing is saved)")
+    pi = sub.add_parser("page-intros", help="write the introduction shown on exam, course, semester and subject pages")
+    pi.add_argument("--kind", choices=("exam", "course", "term", "subject"), required=True)
+    pi.add_argument("--top", type=int, default=100, help="how many of the busiest pages of this kind (default 100)")
+    pi.add_argument("--out", required=True, help="folder of the website's src/content/intros")
+    pi.add_argument("--apply", action="store_true", help="really save them (without it nothing is saved)")
     sub.add_parser("clean-local", help="delete PDFs kept on this machine (previews); files live in Backblaze")
     lm = sub.add_parser("learn-mark", help="save a watermark picture so it is removed wherever it appears in a page")
     lm.add_argument("--pdf", required=True)
@@ -592,7 +610,7 @@ def main(argv: list[str] | None = None) -> int:
     handler = {
         "repair-metadata": cmd_repair_metadata,
         "run": cmd_run, "seo-sync": cmd_seo_sync, "digest": cmd_digest, "weekly-report": cmd_weekly,
-        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "promote-covers": cmd_promote_covers, "rollup-events": cmd_rollup_events, "purge-old-data": cmd_purge_old_data, "daily-outreach": cmd_daily_outreach, "chat-replies": cmd_chat_replies, "paper-articles": cmd_paper_articles, "new-bucket-sync": cmd_new_bucket_sync, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
+        "link-check": cmd_link_check, "seed": cmd_seed, "check": cmd_check, "scrape": cmd_scrape, "import": cmd_import, "learn-mark": cmd_learn_mark, "sync": cmd_sync, "clean-local": cmd_clean_local, "storage-clean": cmd_storage_clean, "promote-covers": cmd_promote_covers, "rollup-events": cmd_rollup_events, "purge-old-data": cmd_purge_old_data, "daily-outreach": cmd_daily_outreach, "chat-replies": cmd_chat_replies, "paper-articles": cmd_paper_articles, "page-intros": cmd_page_intros, "new-bucket-sync": cmd_new_bucket_sync, "ocr-papers": cmd_ocr_papers, "seo-meta": cmd_seo_meta, "brand": cmd_brand, "create-admin": cmd_create_admin, "demo-data": cmd_demo_data,
     }[args.cmd]
 
     async def _main() -> int:

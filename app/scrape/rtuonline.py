@@ -18,6 +18,7 @@ from app.scrape.text import smart_title
 SITE = "rtuonline"
 BASE = "https://www.rtuonline.com/"
 NOT_COURSES = {"rtu-syllabus", "index", "contact", "about", "privacy", "terms", "disclaimer", "sitemap"}
+FIRST_YEAR_SLUG = "btech-1st-year"
 _COURSE_PAGE = re.compile(r"^/([a-z0-9-]+)\.html$")
 
 
@@ -36,11 +37,15 @@ def discover_courses(fetcher: Fetcher) -> list[tuple[str, str]]:
             continue
         slug = m.group(1).removesuffix("-question-papers")
         out[slug] = urljoin(BASE, p.path)
+    # The home page itself now holds the B.Tech 1st year papers (1st and 2nd semester, all branches) in one section.
+    out.setdefault(FIRST_YEAR_SLUG, BASE)
     return sorted(out.items())
 
 
 def course_name(slug: str, page_title: str) -> str:
     """Page titles look like 'RTU B.Tech CS Related (AI AIDS AIML IT) Question Papers PDF - 3rd to 8th Sem | ...'."""
+    if slug == FIRST_YEAR_SLUG:
+        return "B.Tech 1st Year"
     t = page_title.split("|")[0].split(" PDF")[0].strip()
     t = re.sub(r"^RTU\s+", "", t, flags=re.I)
     t = re.sub(r"\s+Question Papers.*$", "", t, flags=re.I).strip()

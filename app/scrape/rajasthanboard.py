@@ -1,10 +1,9 @@
-"""rajasthanboard.com: Rajasthan Board (RBSE / BSER) question papers for Classes 9, 10, 11, and 12.
+"""rajasthanboard.com: Rajasthan Board (RBSE / BSER) question papers for KG and Classes 1 to 12, D.El.Ed, RSOS and PDU-STSE.
 
-Site structure:
-- Class 9: /rajasthan-board-class-9.html
+Site structure (see the site's sitemap.xml):
 - Class 10: / (home page)
-- Class 11: /rajasthan-board-class-11.html
-- Class 12: /rajasthan-board-class-12.html
+- Classes 1-9, 11, 12 and KG1/KG2: /rajasthan-board-class-<n>.html
+- D.El.Ed: /rajasthan-deled-question-papers.html, RSOS: /rsos-question-papers.html, PDU-STSE: /pdu-stse.html
 
 Each page contains section headings (Final Papers, Pre-Board / Half-Yearly, Model Papers, Unit-Test)
 with links to /papers/<slug>.html wrapping /papers/<slug>.pdf.
@@ -28,12 +27,50 @@ BASE = "https://www.rajasthanboard.com"
 BOARD_SLUG = "uni-rajasthanboard"
 BOARD_NAME = "RBSE (Rajasthan Board of Secondary Education)"
 
-CLASS_PAGES = [
-    (9, f"{BASE}/rajasthan-board-class-9.html"),
+CLASS_PAGES: list[tuple[int | str, str]] = [
+    ("kg1", f"{BASE}/rajasthan-board-class-kg1.html"),
+    ("kg2", f"{BASE}/rajasthan-board-class-kg2.html"),
+    *[(n, f"{BASE}/rajasthan-board-class-{n}.html") for n in range(1, 10)],
     (10, f"{BASE}/"),
     (11, f"{BASE}/rajasthan-board-class-11.html"),
     (12, f"{BASE}/rajasthan-board-class-12.html"),
 ]
+
+# Pages that are not a school class: (key, label, url). Each paper's section is the page's own heading.
+EXTRA_PAGES: list[tuple[str, str, str]] = [
+    ("deled", "D.El.Ed", f"{BASE}/rajasthan-deled-question-papers.html"),
+    ("rsos", "RSOS", f"{BASE}/rsos-question-papers.html"),
+    ("pdu-stse", "PDU-STSE", f"{BASE}/pdu-stse.html"),
+]
+_ORD = {1: "1st", 2: "2nd"}
+
+
+def _extra_section(label: str, heading: str) -> str:
+    """'Rajasthan Board D.El.Ed 1st Year Papers' -> 'D.El.Ed 1st Year'."""
+    h = re.sub(r"^Rajasthan Board\s+", "", heading.strip(), flags=re.I)
+    h = re.sub(r"\s+(Question\s+)?Papers$", "", h, flags=re.I).strip()
+    return h or label
+
+
+def _extra_title(stem: str, label: str) -> dict | None:
+    """Readable title for D.El.Ed / RSOS papers (their file names do not start with 'rajasthan-board-class-')."""
+    ym = re.search(r"-((?:19|20)\d\d)$", stem)
+    year = int(ym.group(1)) if ym else None
+    rest = stem[: ym.start()] if ym else stem
+    if stem.startswith("deled-"):
+        m = re.match(r"^deled-(\d)-year-(.+)$", rest)
+        if m:
+            subject = smart_title(m.group(2).replace("-", " "))
+            tail = f"D.El.Ed {_ORD.get(int(m.group(1)), m.group(1) + 'th')} Year" + (f", {year}" if year else "")
+            return {"title": f"{subject} - {tail}", "subject": subject, "year": year}
+    if stem.startswith("rsos-class-"):
+        m = re.match(r"^rsos-class-(\d+)-(.+?)(?:-(\d{3}))?$", rest)
+        if m:
+            subject = smart_title(m.group(2).replace("-", " "))
+            code = f" ({m.group(3)})" if m.group(3) else ""
+            tail = f"RSOS Class {m.group(1)}" + (f", {year}" if year else "")
+            return {"title": f"{subject}{code} - {tail}", "subject": subject, "paper_code": m.group(3), "year": year}
+    return None
 
 
 def parse_rbse_slug(slug: str, heading: str = "") -> dict:
@@ -108,7 +145,8 @@ def parse_rbse_slug(slug: str, heading: str = "") -> dict:
     }
 
 
-def _clean_section(heading: str, cls_num: int) -> str:
+def _clean_section(heading: str, cls_num: int | str) -> str:
+    cls_num = str(cls_num).upper() if isinstance(cls_num, str) else cls_num
     h = heading.strip().lower()
     if "model" in h:
         sec = "Model Papers (Sample Papers)"
@@ -124,7 +162,7 @@ def _clean_section(heading: str, cls_num: int) -> str:
 def scrape(
     fetcher: Fetcher, only: set[str] | None = None
 ) -> tuple[list[Entity], list[Resource], list[dict]]:
-    """Scrapes Classes 9, 10, 11, 12 from rajasthanboard.com."""
+    """Scrapes every class page, D.El.Ed, RSOS and PDU-STSE from rajasthanboard.com."""
     entities: list[Entity] = []
     problems: list[dict] = []
     by_key: dict[str, Resource] = {}
@@ -132,13 +170,15 @@ def scrape(
     all_sections: list[str] = []
     total_papers = 0
 
-    classes_to_run = CLASS_PAGES
+    # (class number or key, url, extra label or None): classes first, then the other pages
+    classes_to_run: list[tuple[int | str, str, str | None]] = [(c, u, None) for c, u in CLASS_PAGES]
+    classes_to_run += [(key, u, label) for key, label, u in EXTRA_PAGES]
     if only:
         classes_to_run = [
-            (c, u) for c, u in CLASS_PAGES if f"class-{c}" in only or f"{c}" in only
+            (c, u, x) for c, u, x in classes_to_run if f"class-{c}" in only or f"{c}" in only
         ]
 
-    for cls_num, url in classes_to_run:
+    for cls_num, url, extra in classes_to_run:
         html = fetcher.get(url)
         if html is None:
             problems.append({"type": "class_page_missing", "url": url, "class": cls_num})
@@ -158,13 +198,15 @@ def scrape(
             pdf_url = f"{BASE}/papers/{stem}.pdf"
 
             raw_heading = link.heading or "Final Papers"
-            section = _clean_section(raw_heading, cls_num)
+            section = _extra_section(extra, raw_heading) if extra else _clean_section(raw_heading, cls_num)
             if section not in all_sections:
                 all_sections.append(section)
             positions[section] = positions.get(section, 0) + 1
 
-            parsed = parse_rbse_slug(stem, raw_heading)
-            tags = ["rbse", f"class-{cls_num}", "rajasthan-board"]
+            parsed = parse_rbse_slug(stem, "" if extra else raw_heading)
+            if extra:
+                parsed.update(_extra_title(stem, extra) or {})
+            tags = ["rbse", cls_num if extra else f"class-{cls_num}", "rajasthan-board"]
 
             placement = Placement(
                 entity_type="board",
@@ -198,7 +240,7 @@ def scrape(
             class_count += 1
             total_papers += 1
 
-        log.info("%s: Class %2d -> %4d papers", SITE, cls_num, class_count)
+        log.info("%s: %-9s -> %4d papers", SITE, f"Class {cls_num}" if not extra else extra, class_count)
 
     board_entity = Entity(
         site=SITE,
@@ -219,7 +261,7 @@ def scrape(
             r.slug, n = f"{base_slug}-{n}", n + 1
         used.add(r.slug)
 
-    log.info("%s: total %d papers discovered across classes 9-12", SITE, len(resources))
+    log.info("%s: total %d papers discovered across all pages", SITE, len(resources))
     return entities, resources, problems
 
 

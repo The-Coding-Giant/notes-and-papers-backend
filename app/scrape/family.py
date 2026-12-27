@@ -83,6 +83,11 @@ def scrape_family(
                 continue
             section = link.heading or ""
             term_kind, term_n = parse_section(section)
+            stem0 = p.path.removeprefix("/papers/").removesuffix(".html")
+            if term_kind is None:
+                m_sem = re.search(r"(?:^|-)(\d)-sem(?:-|$)", stem0)
+                if m_sem:
+                    term_kind, term_n = "semester", int(m_sem.group(1))
             if section not in sections:
                 sections.append(section)
             positions[section] = positions.get(section, 0) + 1

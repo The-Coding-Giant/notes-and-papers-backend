@@ -15,7 +15,7 @@ import logging
 import re
 from collections.abc import Callable
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -79,14 +79,23 @@ def validate(data: dict) -> dict | None:
 async def run(session: AsyncSession, *, top: int = 300, apply: bool = False, log_fn: Callable[[str], None] = print) -> dict:
     if not get_settings().gemini_api_key:
         raise RuntimeError("GEMINI_API_KEY is not set")
-    from app.db.models import Exam
+    from app.db.models import Exam, Setting
 
     rows = (await session.execute(
         select(Paper, File, Exam.name)
         .join(File, Paper.file_id == File.id).outerjoin(Exam, Paper.exam_id == Exam.id)
         .outerjoin(PaperContent, PaperContent.paper_id == Paper.id)
         .where(Paper.status == PaperStatus.published, PaperContent.paper_id.is_(None), File.pages.is_not(None))
-        .order_by(Paper.view_count.desc(), Paper.id)
+        .order_by(
+            # 0: pages Google already shows; 1: the current-cycle board papers that look like them (RBSE half-yearly,
+            # model and unit-test papers dated 2026/2027); 2: everything else, most visited first
+            case(
+                (Paper.slug.in_(select(func.jsonb_array_elements_text(Setting.value)).where(Setting.key == "seo_protected_slugs")), 0),
+                (Paper.slug.op("~")(r"^rajasthan-board-.*(half-yearly|hy|model|unit-test|pre-board).*-202[67]$"), 1),
+                else_=2,
+            ),
+            Paper.view_count.desc(), Paper.id,
+        )
         .limit(top)
     )).all()
     out = {"selected": len(rows), "written": 0, "skipped": 0, "failed": 0}

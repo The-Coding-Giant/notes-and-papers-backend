@@ -65,6 +65,7 @@ class PaperDetail(PaperSummary):
     article: dict | None = None  # the written overview (about, pattern, topics, tips, faqs), when one exists
     source_site: str | None = None  # where the paper was first published, e.g. "www.rtuonline.com"
     source_url: str | None = None  # that site's home page
+    indexable: bool = True  # False for pages that are only a title and a download button (the frontend marks them noindex)
 
 
 class TermSummary(BaseModel):

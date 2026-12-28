@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
-from sqlalchemy import String, case, cast, func, literal, or_, select
+from sqlalchemy import String, case, cast, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -26,6 +26,7 @@ from app.db.models import (
     Note,
     Paper,
     PaperContent,
+    Setting,
     PaperListing,
     PaperStatus,
     Report,
@@ -389,6 +390,8 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
         related=[to_summary(r) for r in related], other_years=[to_summary(r) for r in other_years],
         article=article_row.content if article_row else None,
         source_site=source_site, source_url=src[1] if src else None,
+        indexable=bool(article_row) or len((m["content_text"] or "").strip()) >= MIN_INDEXABLE_TEXT
+        or m["slug"] in await _protected_slugs(session),
     )
 
 
@@ -769,6 +772,36 @@ async def create_report(body: S.ReportIn, background: BackgroundTasks, session: 
 
 SitemapType = Literal["papers", "subjects", "courses", "notes", "exams"]
 
+# A paper page is "substantial" when it has a written overview or enough text extracted from the PDF. Everything
+# else is a title plus a download button; it stays reachable but is kept out of the sitemap and marked noindex.
+MIN_INDEXABLE_TEXT = 300
+
+
+PROTECTED_KEY = "seo_protected_slugs"  # papers Google already showed in search (Nov-Dec 2026); never noindexed
+_protected_cache: tuple[float, frozenset[str]] = (0.0, frozenset())
+
+
+def _protected_slugs_sq():
+    return select(func.jsonb_array_elements_text(Setting.value).label("slug")).where(Setting.key == PROTECTED_KEY)
+
+
+def _substantial():
+    return or_(
+        exists().where(PaperContent.paper_id == Paper.id),
+        func.length(func.coalesce(Paper.content_text, "")) >= MIN_INDEXABLE_TEXT,
+        Paper.slug.in_(_protected_slugs_sq()),
+    )
+
+
+async def _protected_slugs(session: AsyncSession) -> frozenset[str]:
+    global _protected_cache
+    if time.monotonic() - _protected_cache[0] < 600:
+        return _protected_cache[1]
+    row = await session.get(Setting, PROTECTED_KEY)
+    slugs = frozenset(row.value) if row and isinstance(row.value, list) else frozenset()
+    _protected_cache = (time.monotonic(), slugs)
+    return slugs
+
 
 def _entries_query(kind: str):
     """(path expression, lastmod expression, FROM-ready select) per sitemap type."""
@@ -779,7 +812,7 @@ def _entries_query(kind: str):
         )
         return (
             select(path.label("path"), Paper.updated_at.label("lastmod"))
-            .select_from(Paper).outerjoin(Exam, Paper.exam_id == Exam.id).where(PUBLISHED)
+            .select_from(Paper).outerjoin(Exam, Paper.exam_id == Exam.id).where(PUBLISHED, _substantial())
         )
     if kind == "subjects":
         return (
@@ -790,13 +823,13 @@ def _entries_query(kind: str):
             .select_from(Paper).join(Subject, Paper.subject_id == Subject.id)
             .join(Term, Subject.term_id == Term.id).join(Course, Term.course_id == Course.id)
             .join(University, Course.university_id == University.id)
-            .where(PUBLISHED).group_by(University.slug, Course.slug, Term.slug, Subject.slug)
+            .where(PUBLISHED, _substantial()).group_by(University.slug, Course.slug, Term.slug, Subject.slug)
         )
     if kind == "courses":
         courses = (
             select(func.concat("/universities/", University.slug, "/", Course.slug).label("path"), func.max(Paper.updated_at).label("lastmod"))
             .select_from(Paper).join(Course, Paper.course_id == Course.id)
-            .join(University, Course.university_id == University.id).where(PUBLISHED).group_by(University.slug, Course.slug)
+            .join(University, Course.university_id == University.id).where(PUBLISHED, _substantial()).group_by(University.slug, Course.slug)
         )
         terms = (
             select(
@@ -805,7 +838,7 @@ def _entries_query(kind: str):
             )
             .select_from(Paper).join(Term, Paper.term_id == Term.id).join(Course, Term.course_id == Course.id)
             .join(University, Course.university_id == University.id)
-            .where(PUBLISHED).group_by(University.slug, Course.slug, Term.slug)
+            .where(PUBLISHED, _substantial()).group_by(University.slug, Course.slug, Term.slug)
         )
         return courses.union_all(terms)
     if kind == "exams":

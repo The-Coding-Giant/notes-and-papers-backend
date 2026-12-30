@@ -276,3 +276,11 @@ Administrative changes log.
 - `entity_id` (Text, nullable)
 - `diff` (JSONB, nullable)
 - `created_at` (TIMESTAMPTZ, default `now()`)
+
+
+---
+
+## Note: `paper_content` and `settings.seo_protected_slugs` (2026-12-30)
+
+- `paper_content.content` (JSONB) keys: `about`, `pattern`, `topics[]`, `tips[]`, `faqs[{q,a}]`, `questions[{q,marks,a}]`. `questions` is absent on older rows until `paper-articles --refresh` runs.
+- `settings` key `seo_protected_slugs` (JSON array of paper slugs) lists pages that must never be noindexed and are always in the sitemap.

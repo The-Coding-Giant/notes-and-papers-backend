@@ -1,3 +1,12 @@
+# Handover (2026-12-30, overviews, indexing rule, questions)
+
+- `paper-articles` writes the overview stored in table `paper_content` (JSON `content`: about, pattern, topics, tips, faqs, **questions**). Overviews live in the database, not in Backblaze.
+- New `questions` field: up to 8 real questions printed in the paper, with `marks`, and `a` only when the PDF itself prints an answer or key. No model-written answers. LaTeX is converted to plain text by `_plain_math()`.
+- `python -m app.cli paper-articles --top N [--refresh] --apply`: `--refresh` adds `questions` to overviews that lack it (ranked pages first); without it, only papers with no overview are written. Rate: about 12 requests a minute on the Gemini free tier; the run resumes after a crash.
+- **Candidate rule:** only pages that are indexed get an overview: slug in setting `seo_protected_slugs` (pages Google showed + current-cycle RBSE), or a current-cycle RBSE slug (`^rajasthan-board-.*(half-yearly|hy|model|unit-test|pre-board).*-202[67]$`), or `content_text` >= 300 chars. Thin pages stay noindex.
+- Sitemap and the `indexable` flag share `_substantial()` in `app/routers/public.py`: overview OR >= 300 chars OR protected slug. A page with an overview is always indexable.
+- Daily jobs (GitHub Actions, also runnable locally with the prod env): `sync all --brand-limit 150`, `seo-sync`, `rollup-events --apply`, `purge-old-data --apply`, `daily-outreach --posts 2 --apply`. Run on 2026-12-30: 0 new papers, 3 days rolled up, 2 channel posts.
+
 # Handover (2026-12-15, mobile search and downloads)
 
 - Paper search accepts Hindi subject aliases and normalizes known abbreviations. Recognized board and class terms become catalogue filters.

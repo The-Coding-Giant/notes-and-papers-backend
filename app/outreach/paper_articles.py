@@ -15,7 +15,7 @@ import logging
 import re
 from collections.abc import Callable
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,7 +40,10 @@ SCHEMA = (
     'who should practise with it, and what kind of questions it asks), "pattern" (up to 80 words on the sections, number of questions, '
     'marks and time exactly as the PDF shows them, or an empty string if it does not show them), "topics" (4 to 10 short topic names '
     'that the questions really cover), "tips" (exactly 3 study tips, each under 28 words, tied to those topics), "faqs" (2 or 3 objects '
-    'with "q" and "a": questions a student would ask about this paper, answered from the PDF and the facts only).'
+    'with "q" and "a": questions a student would ask about this paper, answered from the PDF and the facts only), "questions" (up to 8 objects '
+    'with "q", "marks" and "a": real questions printed in the paper, copied in the paper\'s own words and language and shortened only if '
+    'very long; "marks" exactly as printed or an empty string; "a" ONLY when the PDF itself prints an answer or an answer key for that '
+    'question, otherwise an empty string. Never write an answer yourself and never invent a question).'
 )
 
 
@@ -55,8 +58,17 @@ def _hash(paper: Paper, file_sha: str | None) -> str:
     return hashlib.sha256(f"{paper.title}|{paper.year}|{paper.paper_code}|{file_sha}".encode()).hexdigest()[:24]
 
 
+def _plain_math(t: str) -> str:
+    """The model sometimes returns LaTeX; show plain text instead."""
+    t = re.sub(r"\\d?frac\{([^{}]*)\}\{([^{}]*)\}", r"(\1)/(\2)", t)
+    t = re.sub(r"\\sqrt\{([^{}]*)\}", r"√(\1)", t)
+    for a, b in (("\\times", "×"), ("\\circ", "°"), ("\\neq", "≠"), ("\\leq", "≤"), ("\\geq", "≥"), ("\\pi", "π"), ("\\cdot", "·")):
+        t = t.replace(a, b)
+    return re.sub(r"\\([a-zA-Z]+)", r"\1", t).replace("{", "").replace("}", "").replace("$", "")
+
+
 def _clean(text: object, limit: int) -> str:
-    t = re.sub(r"[*_`#>]", "", str(text or "")).strip()
+    t = _plain_math(re.sub(r"[*_`#>]", "", str(text or ""))).strip()
     return t[:limit]
 
 
@@ -68,15 +80,19 @@ def validate(data: dict) -> dict | None:
     faqs = [{"q": _clean(f.get("q"), 160), "a": _clean(f.get("a"), 420)} for f in (data.get("faqs") or [])
             if isinstance(f, dict) and str(f.get("q", "")).strip() and str(f.get("a", "")).strip()][:3]
     pattern = _clean(data.get("pattern"), 600)
+    questions = []
+    for x in (data.get("questions") or [])[:8]:
+        if isinstance(x, dict) and len(str(x.get("q", "")).strip()) >= 12:
+            questions.append({"q": _clean(x.get("q"), 260), "marks": _clean(x.get("marks"), 20), "a": _clean(x.get("a"), 500)})
     if len(about) < 350 or len(topics) < 3 or len(tips) < 2:
         return None
-    blob = " ".join([about, pattern, *topics, *tips, *[f["q"] + f["a"] for f in faqs]]).lower()
+    blob = " ".join([about, pattern, *topics, *tips, *[f["q"] + f["a"] for f in faqs], *[x["q"] + x["a"] for x in questions]]).lower()
     if "http" in blob or "www." in blob or "notesandpapers" in blob or ".com" in blob:
         return None
-    return {"about": about, "pattern": pattern, "topics": topics, "tips": tips, "faqs": faqs}
+    return {"about": about, "pattern": pattern, "topics": topics, "tips": tips, "faqs": faqs, "questions": questions}
 
 
-async def run(session: AsyncSession, *, top: int = 300, apply: bool = False, log_fn: Callable[[str], None] = print) -> dict:
+async def run(session: AsyncSession, *, top: int = 300, apply: bool = False, refresh: bool = False, log_fn: Callable[[str], None] = print) -> dict:
     if not get_settings().gemini_api_key:
         raise RuntimeError("GEMINI_API_KEY is not set")
     from app.db.models import Exam, Setting
@@ -85,7 +101,13 @@ async def run(session: AsyncSession, *, top: int = 300, apply: bool = False, log
         select(Paper, File, Exam.name)
         .join(File, Paper.file_id == File.id).outerjoin(Exam, Paper.exam_id == Exam.id)
         .outerjoin(PaperContent, PaperContent.paper_id == Paper.id)
-        .where(Paper.status == PaperStatus.published, PaperContent.paper_id.is_(None), File.pages.is_not(None))
+        .where(Paper.status == PaperStatus.published, File.pages.is_not(None),
+               PaperContent.content.op("?")("questions").is_(False) if refresh else PaperContent.paper_id.is_(None),
+               # only pages that are indexed: ones Google shows, current-cycle board papers, or with enough own text.
+               # Thin (noindex) pages are left alone so an overview never changes their status.
+               or_(Paper.slug.in_(select(func.jsonb_array_elements_text(Setting.value)).where(Setting.key == "seo_protected_slugs")),
+                   Paper.slug.op("~")(r"^rajasthan-board-.*(half-yearly|hy|model|unit-test|pre-board).*-202[67]$"),
+                   func.length(func.coalesce(Paper.content_text, "")) >= 300))
         .order_by(
             # 0: pages Google already shows; 1: the current-cycle board papers that look like them (RBSE half-yearly,
             # model and unit-test papers dated 2026/2027); 2: everything else, most visited first
@@ -121,7 +143,8 @@ async def run(session: AsyncSession, *, top: int = 300, apply: bool = False, log
             log_fn(f"{tag}: skipped (the answer did not pass the quality checks)")
         else:
             if not apply:
-                log_fn("  " + repr(content)[:1500])
+                log_fn("  " + repr({k: v for k, v in content.items() if k != "questions"})[:700])
+                log_fn("  questions: " + repr(content["questions"])[:1400])
             if apply:
                 stmt = insert(PaperContent).values(paper_id=paper.id, content=content, facts_hash=_hash(paper, file.sha256),
                                                    model=get_settings().gemini_model)

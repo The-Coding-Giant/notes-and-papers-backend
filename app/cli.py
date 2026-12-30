@@ -489,7 +489,7 @@ async def cmd_paper_articles(args) -> int:
     from app.outreach import paper_articles
 
     async with db.get_session_factory()() as s:
-        result = await paper_articles.run(s, top=args.top, apply=args.apply)
+        result = await paper_articles.run(s, top=args.top, apply=args.apply, refresh=args.refresh)
     for k, v in result.items():
         print(f"{k}: {v}")
     return 0
@@ -591,6 +591,7 @@ def main(argv: list[str] | None = None) -> int:
     pa = sub.add_parser("paper-articles", help="write the overview shown on the most visited paper pages")
     pa.add_argument("--top", type=int, default=300, help="how many of the most visited papers without an overview (default 300)")
     pa.add_argument("--apply", action="store_true", help="really save them (without it nothing is saved)")
+    pa.add_argument("--refresh", action="store_true", help="redo overviews that have no 'questions from this paper' list yet")
     pi = sub.add_parser("page-intros", help="write the introduction shown on exam, course, semester and subject pages")
     pi.add_argument("--kind", choices=("exam", "course", "term", "subject"), required=True)
     pi.add_argument("--top", type=int, default=100, help="how many of the busiest pages of this kind (default 100)")

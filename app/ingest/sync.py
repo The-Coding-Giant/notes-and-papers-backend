@@ -32,7 +32,7 @@ from app.db.session import get_session_factory
 from app.ingest.branding import BrandOptions, brand_papers
 from app.ingest.failures import MAX_ATTEMPTS, is_dead_source, is_temporary
 from app.ingest.importer import import_site
-from app.ingest.new_bucket import sync_new_bucket
+from app.ingest.new_bucket import least_filled_bucket, sync_new_bucket
 from app.scrape.output import read_site
 from app.scrape.runner import scrape_site
 from app.services import notify
@@ -156,20 +156,22 @@ async def run_sync(
             progress(f"branding up to {brand_limit} new PDFs")
             b = await brand_papers(BrandOptions(limit=brand_limit, max_seconds=BRAND_BUDGET_SECONDS), progress=progress, factory=factory)
             summary["branding"] = {k: b[k] for k in ("total", "branded", "failed", "seconds") if k in b}
-            # New papers are kept in bucket 3 (served first). Done here so every paper branded today lands there.
+            # New papers are kept in whichever extra bucket (2 or 3) holds the fewest papers (served first).
+            # Done here so every paper branded today lands there.
             new_slugs = b.get("branded_slugs") or []
-            if new_slugs and s.third_storage_configured:
+            if new_slugs and (s.third_storage_configured or s.new_storage_configured):
                 try:
                     async with factory() as session:
+                        target = await least_filled_bucket(session)
                         r3 = await sync_new_bucket(
-                            session, top=len(new_slugs), apply=True, bucket="third", slugs=new_slugs, log=progress,
+                            session, top=len(new_slugs), apply=True, bucket=target, slugs=new_slugs, log=progress,
                         )
-                    summary["branding"]["bucket3"] = {k: r3.get(k) for k in ("selected", "uploaded", "already", "failed")}
+                    summary["branding"]["extra_bucket"] = {"bucket": target, **{k: r3.get(k) for k in ("selected", "uploaded", "already", "failed")}}
                     if r3.get("failed"):
-                        summary["problems"].append(f"bucket 3: {r3['failed']} of {len(new_slugs)} new files not copied (retry: new-bucket-sync --bucket third --only-new)")
+                        summary["problems"].append(f"{target} bucket: {r3['failed']} of {len(new_slugs)} new files not copied (retry: new-bucket-sync --bucket {target} --only-new)")
                 except Exception as e:  # noqa: BLE001
-                    log.exception("bucket 3 copy failed")
-                    summary["problems"].append(f"bucket 3: {type(e).__name__}: {str(e)[:200]}")
+                    log.exception("extra bucket copy failed")
+                    summary["problems"].append(f"extra bucket: {type(e).__name__}: {str(e)[:200]}")
             failures = b.get("failures", [])
             # Three kinds of failure (see failures.py):
             #   dead source: the file is gone or corrupt. Flagged for review, never retried, not a problem to alert on.

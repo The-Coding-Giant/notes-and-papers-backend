@@ -272,24 +272,32 @@ LINK_CHECK_MAX_ERRORS = 5  # storage refusing or failing: stop at once instead o
 async def check_stored_files(session: AsyncSession, storage: Storage | None = None, limit: int = LINK_CHECK_SAMPLE) -> dict:
     """Weekly link check of our own PDFs: does a random sample of the stored files still exist in storage?"""
     storage = storage or get_storage()
-    files = (await session.execute(select(File.id, File.r2_key).order_by(func.random()).limit(limit))).all()
+    files = (await session.execute(
+        select(File.id, File.r2_key, File.in_new_bucket, File.in_third_bucket).order_by(func.random()).limit(limit)
+    )).all()
     sem = asyncio.Semaphore(8)
     missing: list[str] = []
     errors = 0
 
-    async def one(key: str) -> None:
+    async def one(key: str, extra: tuple[str, ...]) -> None:
         nonlocal errors
         async with sem:
             if errors >= LINK_CHECK_MAX_ERRORS:
                 return
             try:
                 if await asyncio.to_thread(storage.head, key) is None:
+                    # A file kept in bucket 2 or 3 may no longer be in bucket 1: that is fine, so look there too.
+                    from app.services.storage import bucket_head
+
+                    for name in extra:
+                        if await bucket_head(name, key) is not None:
+                            return
                     missing.append(key)
             except Exception as e:  # noqa: BLE001
                 errors += 1
                 log.warning("head %s failed: %s", key, e)
 
-    await asyncio.gather(*(one(k) for _, k in files))
+    await asyncio.gather(*(one(k, tuple(n for n, on in (("third", t), ("new", w)) if on)) for _, k, w, t in files))
     used = (await session.execute(select(func.coalesce(func.sum(File.size_bytes), 0)))).scalar_one()
     return {"checked": len(files), "errors": errors, "missing": missing, "bytes_used": int(used),
             "storage_ratio": round(int(used) / STORAGE_FREE_TIER_BYTES, 3)}

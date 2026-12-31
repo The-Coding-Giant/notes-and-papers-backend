@@ -32,7 +32,6 @@ from app.db.models import (
     Report,
     SearchLog,
     SlugRedirect,
-    Source,
     Subject,
     Term,
     University,
@@ -373,13 +372,6 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
     related = (await session.execute(related_q)).all()
     article_row = await session.get(PaperContent, m["id"])
     # Where the paper was originally published (the site's name and home page only, never the file's own address).
-    src = (
-        await session.execute(
-            select(Source.name, Source.base_url).join(Paper, Paper.source_id == Source.id).where(Paper.id == m["id"])
-        )
-    ).first()
-    source_site = src[1].replace("https://", "").replace("http://", "").strip("/") if src and src[1] else None
-
     return S.PaperDetail(
         **base.model_dump(),
         meta_title=m["meta_title"], meta_description=m["meta_description"], meta_keywords=m["meta_keywords"] or [],
@@ -389,7 +381,7 @@ async def get_paper(slug: str, session: AsyncSession = Depends(get_session)):
         published_at=m["published_at"],
         related=[to_summary(r) for r in related], other_years=[to_summary(r) for r in other_years],
         article=article_row.content if article_row else None,
-        source_site=source_site, source_url=src[1] if src else None,
+        source_site=None, source_url=None,  # the site never names where a paper was found
         indexable=bool(article_row) or len((m["content_text"] or "").strip()) >= MIN_INDEXABLE_TEXT
         or m["slug"] in await _protected_slugs(session),
     )
@@ -871,7 +863,7 @@ async def sitemap(type: SitemapType, page: int = Query(default=1, ge=1), session
 def _exam_summary(row) -> S.ExamSummary:
     m = row._mapping
     return S.ExamSummary(
-        slug=m["slug"], name=m["name"], kind=m["kind"], source_url=m["source_url"], paper_count=m["paper_count"],
+        slug=m["slug"], name=m["name"], kind=m["kind"], source_url=None, paper_count=m["paper_count"],
         year_min=m["year_min"], year_max=m["year_max"],
     )
 

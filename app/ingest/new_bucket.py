@@ -58,6 +58,17 @@ async def _upload_one_bucket(bucket_name: str, key: str, data: bytes) -> tuple[s
     return bucket_name, True, None
 
 
+async def least_filled_bucket(session: AsyncSession) -> str:
+    """The extra bucket ("new" = bucket 2, "third" = bucket 3) holding the fewest papers, among those that are set up.
+    New PDFs go there, so the load spreads instead of piling onto one bucket. Bucket 1 is left out: it already holds everything."""
+    st = get_settings()
+    counts: dict[str, int] = {}
+    for name, flag, ok in (("new", File.in_new_bucket, st.new_storage_configured), ("third", File.in_third_bucket, st.third_storage_configured)):
+        if ok:
+            counts[name] = (await session.execute(select(func.count()).select_from(File).where(flag.is_(True)))).scalar_one()
+    return min(counts, key=counts.get) if counts else ""
+
+
 async def sync_new_bucket(
     session: AsyncSession, *, top: int = 100, apply: bool = False, rebuild: bool = False, bucket: str = "new",
     only_new: bool = False, skip_old: bool = False, workers: int = 5, slugs: list[str] | None = None,

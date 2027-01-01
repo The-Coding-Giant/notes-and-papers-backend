@@ -37,6 +37,7 @@ _ALIASES = {
     "विज्ञान": "science", "अंग्रेजी": "english", "अंग्रेज़ी": "english", "हिंदी": "hindi", "हिन्दी": "hindi",
     "प्रश्न": "question", "पत्र": "paper", "पेपर": "paper", "uspc": "upsc",
 }
+_TERM_WORDS = re.compile(r"\b(?:sem|semester|part|year)\s*\d+\b|\b\d(?:st|nd|rd|th)?\s+(?:sem|semester|year)\b|\b(?:1st|2nd|3rd|4th|first|second|third|fourth)\s+(?:sem|semester|year)\b", re.I)
 _EXAMS = {"rbse": "uni-rajasthanboard", "cbse": "cbse", "upsc": "upsc"}
 
 SEARCH_CACHE_TTL = 120.0
@@ -478,6 +479,23 @@ class PostgresSearch:
                 items, total, facets = await self._run_cte_search(
                     session, f, page, size, with_facets=with_facets, fuzzy=True
                 )
+
+        if total == 0:
+            # Long, over-specific queries (often clicked from a suggestion) match nothing because every word must
+            # match. Drop the semester/part/year wording first, then trailing words, and show the closest papers.
+            relaxed = _TERM_WORDS.sub(" ", f.q)
+            attempts = [relaxed] if relaxed.strip() and relaxed.strip() != f.q.strip() else []
+            words = relaxed.split()
+            while len(words) > 2:
+                words = words[:-1]
+                attempts.append(" ".join(words))
+            for attempt in attempts:
+                g = SearchFilters(**{**f.__dict__, "q": attempt})
+                items, total, facets = await self._run_cte_search(
+                    session, g, page, size, with_facets=with_facets, fuzzy=False
+                )
+                if total:
+                    break
 
         self._search_cache[key] = (time.monotonic(), items, total, facets)
         while len(self._search_cache) > SEARCH_CACHE_MAX:

@@ -836,7 +836,9 @@ def _entries_query(kind: str):
     if kind == "exams":
         return (
             select(func.concat("/exams/", Exam.slug).label("path"), func.max(Paper.updated_at).label("lastmod"))
-            .select_from(Paper).join(Exam, Paper.exam_id == Exam.id).where(PUBLISHED).group_by(Exam.slug)
+            .select_from(Paper).join(Exam, Paper.exam_id == Exam.id)
+            .where(PUBLISHED, Exam.slug != "uni-rajasthanboard")  # this hub redirects to /rajasthanboard
+            .group_by(Exam.slug)
         )
     return select(func.concat("/notes/", Note.slug).label("path"), Note.created_at.label("lastmod")).where(
         Note.status == PaperStatus.published
